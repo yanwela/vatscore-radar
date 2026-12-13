@@ -223,6 +223,19 @@ def _admin_guard():
     return {"by_address": {}, "all": [], "lock_until": 0.0, "used_step": -1}
 
 
+
+@st.cache_resource
+def _health_store():
+    # Process-wide, so the admin panel sees the health of a data source regardless of which visitor's request last hit it.
+    return {}
+
+
+def _report_health(source, ok, error=None):
+    try:
+        record_result(_health_store(), source, ok, error)
+    except Exception:
+        pass  # health tracking must never be the reason a data fetch fails
+
 ADMIN_ALL_FAILS = 40  # wrong guesses from all addresses together within ADMIN_FAIL_WINDOW
 
 
