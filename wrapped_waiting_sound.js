@@ -55,6 +55,15 @@ const S = (() => {
   }
   // Streamlit may draw the page again: the controls are put back when they are gone
   mount(); setInterval(mount, 800);
+  // Streamlit moves to another page without loading a new one, and the sound lives in the page: it has to stop when the board is gone
+  function stop() {
+    on = false; done = true;
+    if (song) { song.pause(); song.removeAttribute('src'); song.load(); }
+    if (ctx && ctx.state !== 'closed') ctx.close().catch(() => {});
+    W.removeEventListener('pointerdown', first); W.removeEventListener('keydown', first);
+  }
+  const frame = window.frameElement, watch = W.setInterval(() => { if (!frame || !frame.isConnected) { W.clearInterval(watch); stop(); } }, 400);
+  addEventListener('pagehide', stop);
   let armed = true;
   const first = e => { if (e.target.closest?.('.wr-mu,.wr-vp,.wr-sh')) return; if (armed && !on && !done) { armed = false; set(true); } if (vp && !vp.hidden && !e.target.closest?.('.wr-vp,.wr-mu')) popup(false); };
   for (const k of ['pointerdown', 'keydown']) { W.addEventListener(k, first); addEventListener(k, first); }

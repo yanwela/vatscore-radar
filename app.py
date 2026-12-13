@@ -310,6 +310,18 @@ def init_log_file():
 
 init_log_file()
 
+def _log_time(value):
+    """One time of the visit log as local time without a zone, or NaT. Rows are read one by one, so that a row in another format (or a
+    broken one, e.g. after a sync) is left out instead of taking the admin panel down."""
+    try:
+        when = pd.to_datetime(value)
+    except (ValueError, TypeError):
+        return pd.NaT
+    if pd.isna(when):
+        return pd.NaT
+    return when.tz_convert(datetime.now().astimezone().tzinfo).tz_localize(None) if when.tzinfo else when
+
+
 def log_activity(action):
     try:
         timestamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
@@ -1319,7 +1331,9 @@ if is_admin_route:
         st.markdown("---")
         if os.path.exists(LOG_FILE):
             df_logs = pd.read_csv(LOG_FILE)
-            df_logs['Timestamp'] = pd.to_datetime(df_logs['Timestamp'])
+            # a row in another format (or a broken one, e.g. after a sync) must not take the admin panel down: it is left out
+            df_logs['Timestamp'] = pd.to_datetime(df_logs['Timestamp'].map(_log_time))
+            df_logs = df_logs.dropna(subset=['Timestamp'])
             time_delta = (datetime.now() - df_logs['Timestamp']).dt.total_seconds()
 
             total_unique = len(df_logs['Session_ID'].unique())
