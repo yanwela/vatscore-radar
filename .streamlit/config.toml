@@ -1,7 +1,12 @@
 [server]
 enableXsrfProtection = true
 enableCORS = true
-enableStaticServing = false
+# pictures, sounds and the world map of Wrapped, from the static folder
+enableStaticServing = true
+
+[runner]
+# Streamlit collects all garbage after every run by default; with many visitors at once that was a fifth of the server's time
+postScriptGC = false
 
 [client]
 # Don't leak tracebacks/exception details to visitors' browsers; they still go to the server log.

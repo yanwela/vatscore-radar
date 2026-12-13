@@ -47,6 +47,18 @@ def verify_totp(secret_b32, code, for_time, step=30, digits=6, window=1):
             return True
     return False
 
+def totp_step(secret_b32, code, for_time, step=30, digits=6, window=1):
+    """The time step the code belongs to, or None. The caller remembers it, so that a code that was seen once cannot be used again."""
+    code = str(code or "").strip()
+    key = _decode_secret(secret_b32)
+    if len(code) != digits or not code.isdigit() or key is None:
+        return None
+    counter = max(0, int(for_time // step))
+    for candidate in range(counter - window, counter + window + 1):
+        if candidate >= 0 and hmac.compare_digest(hotp_code(key, candidate, digits), code):
+            return candidate
+    return None
+
 def new_totp_secret(length_bytes=20):
     raw = secrets.token_bytes(length_bytes)
     return base64.b32encode(raw).decode("ascii").rstrip("=")

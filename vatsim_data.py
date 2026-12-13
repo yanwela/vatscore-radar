@@ -1,5 +1,6 @@
 import os
 import time
+from datetime import datetime, timedelta, timezone
 
 import pandas as pd
 import requests
@@ -7,6 +8,7 @@ import streamlit as st
 
 from member_store import MemberStore, classify_status
 from security_utils import SlidingWindowLimiter
+from visitor_limit import read_settings
 
 VATSIM_DATA_URL = "https://data.vatsim.net/v3/vatsim-data.json"
 VATSIM_RADAR_AIRLINES_URL = "https://data.vatsim-radar.com/airlines"
@@ -112,7 +114,7 @@ def _member_store():
 @st.cache_resource
 def _member_api_limiter():
     # Our own cap on top of VATSIM's limit; the CID Stats page shares that budget.
-    return SlidingWindowLimiter(6, 60)
+    return SlidingWindowLimiter(8, 60)
 
 
 def _ident_headers():
@@ -159,3 +161,73 @@ def fetch_member_rating(cid):
     if reason == "rate_limited":
         store.block(now + seconds)
     return _member_error(reason, now, seconds)
+
+
+def known_rating(cid):
+    """The rating from an earlier lookup, without asking VATSIM; None when there was none."""
+    return (_member_store().get(str(cid), time.time()) or {}).get("rating")
+
+
+def _connections(cid, kind, since, patience=6):
+    """[(start, end, record)] of a member's connections since a moment, or None when VATSIM cannot be asked now. `kind`: "history" for flying, "atc"
+    for controlling. The newest come first, 1000 at a time, so one request nearly always covers a year. `patience`: seconds to wait for a free
+    place in the shared request budget."""
+    cid, store, out, offset = str(cid), _member_store(), [], 0
+    if not cid.isdigit():
+        return None
+    when = lambda text: datetime.fromisoformat(text.replace("Z", "+00:00"))
+    give_up = time.time() + patience
+    _member_api_limiter().resize(read_settings()["vatsim_per_minute"])  # set in the admin panel
+    for _page in range(4):
+        while not _member_api_limiter().allow("member"):
+            if time.time() >= give_up:
+                return None
+            time.sleep(.5)
+        if store.is_blocked(time.time()):
+            return None
+        try:
+            r = requests.get(f"https://api.vatsim.net/v2/members/{cid}/{kind}", params={"limit": 1000, "offset": offset}, headers=_ident_headers(), timeout=10)
+            reason, seconds = classify_status(r.status_code, r.headers.get("Retry-After"))
+            if reason == "rate_limited":
+                store.block(time.time() + seconds)
+            if reason != "ok":
+                return None
+            data = r.json()
+            items = data["items"]
+            for item in items:
+                link = item["connection_id"] if kind == "atc" else item
+                start, end = when(link["start"]), when(link["end"]) if link.get("end") else datetime.now(timezone.utc)
+                if start < since and kind == "atc" or end < since:
+                    return out
+                out.append((start, end, {**item, **link}))
+            offset += len(items)
+            if not items or offset >= int(data.get("count") or 0):
+                return out
+        except (requests.RequestException, KeyError, TypeError, ValueError, AttributeError):
+            return None
+    return None
+
+
+def fetch_pilot_year(cid, since, until):
+    """{"minutes": time online as a pilot between two moments, the way VATSIM counts pilot hours (gate time included), "months": the months with any
+    connection, from the year before on}, or None. A day is added on both sides, because a flight may be filed under another day than its connection."""
+    found = _connections(cid, "history", since.replace(year=since.year - 1))
+    if found is None:
+        return None
+    flying, day = [(start, end) for start, end, c in found if c.get("type") == 1], timedelta(days=1)
+    months = set()
+    for start, end in flying:
+        at = start - day
+        while at <= end + day:
+            months.add(f"{at:%Y-%m}")
+            at += day
+        months.add(f"{end + day:%Y-%m}")
+    return {"minutes": round(sum(max(0.0, (min(end, until) - max(start, since)).total_seconds() / 60) for start, end in flying), 1), "months": sorted(months)}
+
+
+def fetch_atc_sessions_of(cid, since, until):
+    """Controller sessions in the same form as statsim.net's, with the aircraft tracked, the squawk codes given and the member's rating in each, or
+    None. The newest comes first."""
+    found = _connections(cid, "atc", since)
+    return None if found is None else [{"id": c["id"], "callsign": c.get("callsign"), "loggedOn": start.isoformat(), "loggedOff": end.isoformat(), "tracked": c.get("aircrafttracked") or 0, "squawks": c.get("squawksassigned") or 0, "rating": c.get("rating")}
+                                       for start, end, c in found if start < until]

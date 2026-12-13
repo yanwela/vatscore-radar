@@ -16,6 +16,10 @@ from shapely.geometry import LineString, shape, Point
 from shapely.prepared import prep
 
 from admin_audit import append_audit_event, read_audit_events
+from visitor_limit import BOUNDS as WRAPPED_BOUNDS, SETTINGS_FILE as WRAPPED_SETTINGS_FILE, counted_until, describe_address, frozen_at, moment, new_preview, previewing, season_of, state as wrapped_state_of, read_settings as read_wrapped_settings, write_settings as write_wrapped_settings
+from wrapped_counts import COUNTS_FILE as WRAPPED_COUNTS_FILE, EVENTS as WRAPPED_EVENTS, member_rows as wrapped_member_rows, read_counts as read_wrapped_counts, remove_member as remove_wrapped_counts, totals as wrapped_totals
+from wrapped_data import forget as forget_wrapped
+from wrapped_share import SITE as WRAPPED_SITE, forget_cards as forget_wrapped_cards, install as install_wrapped_share
 from health_monitor import record_result, summarize as summarize_health
 from airport_layout_cache import sync_local_layouts_in_background, warm_in_background
 from anomaly_engine import feed_time as anomaly_feed_time, nearest_airport_icao as anomaly_nearest_airport_icao, open_water_name as anomaly_open_water_name, snapshot_view as anomaly_view, update as anomaly_update
@@ -39,7 +43,8 @@ from page_views import record_view, summarize_views
 from redaction import add_to_blocklist, is_blocked, load_blocklist, remove_from_blocklist
 from site_banner import clear_banner, read_banner, read_banner_raw, write_banner
 from security_utils import SlidingWindowLimiter, is_valid_callsign, is_valid_fir_prefix
-from totp import new_totp_secret, verify_totp
+from totp import new_totp_secret, totp_step, verify_totp
+from visitor_limit import public_address
 from user_agent_parser import parse_user_agent
 from pin_sync import render_pin_sync
 from region_options import FEATURED, order_regions, parse_country_names, traffic_by_region
@@ -141,7 +146,8 @@ st.markdown("""
        actually navigate — see the tab_cid block below. */
     div[data-testid="stPageLink"]:has(a[href="CID_Stats"]),
     div[data-testid="stPageLink"]:has(a[href="Network_Stats"]),
-    div[data-testid="stPageLink"]:has(a[href="Events"]) { display: none; }
+    div[data-testid="stPageLink"]:has(a[href="Events"]),
+    div[data-testid="stPageLink"]:has(a[href="Wrapped"]) { display: none; }
     div[data-testid="stElementContainer"]:has(input[aria-label="vs_lookup_cid"]) { display: none; }
     div[data-testid="stElementContainer"]:has(input[aria-label="vs_track_req"]) { display: none; }
     div[data-testid="stElementContainer"]:has(input[aria-label="vs_pins_restore"]) { display: none; }
@@ -211,43 +217,55 @@ def _log_admin_event(event, detail=""):
 
 @st.cache_resource
 def _admin_guard():
-    # Process-wide state shared by every session, so opening a new browser
-    # tab doesn't reset the brute-force counter.
-    return {"fails": [], "lock_until": 0.0}
+    # Process-wide state shared by every session, so opening a new browser tab doesn't reset the counters. Failures are counted per address:
+    # otherwise anybody could keep the admin locked out by guessing wrong now and then. A much higher limit for all addresses together still
+    # stops guessing from many places at once. `used_step`: the last authenticator code that let somebody in, which can never be used again.
+    return {"by_address": {}, "all": [], "lock_until": 0.0, "used_step": -1}
 
 
-@st.cache_resource
-def _health_store():
-    # Process-wide, so the admin panel sees the health of a data source regardless of which visitor's request last hit it.
-    return {}
+ADMIN_ALL_FAILS = 40  # wrong guesses from all addresses together within ADMIN_FAIL_WINDOW
 
 
-def _report_health(source, ok, error=None):
+def _admin_address():
     try:
-        record_result(_health_store(), source, ok, error)
+        return public_address(st.context.ip_address, st.context.headers.get("X-Forwarded-For")) or "unknown"
     except Exception:
-        pass  # health tracking must never be the reason a data fetch fails
+        return "unknown"
+
 
 def admin_lock_remaining():
-    guard = _admin_guard()
-    lock_until = guard["lock_until"]
-    now = time.time()
-    if lock_until > now:
-        return lock_until - now
-    else:
-        return 0.0
+    guard, now = _admin_guard(), time.time()
+    mine = guard["by_address"].get(_admin_address(), {})
+    return max(0.0, mine.get("lock_until", 0.0) - now, guard["lock_until"] - now)
+
+
 def register_admin_failure():
-    guard = _admin_guard()
-    now = time.time()
-    guard["fails"].append(now)
-    guard["fails"] = [t for t in guard["fails"] if now - t < ADMIN_FAIL_WINDOW]
-    if len(guard["fails"]) >= MAX_ADMIN_FAILS:
-        guard["lock_until"] = now + ADMIN_LOCK_SECONDS
-        guard["fails"] = []
+    guard, now = _admin_guard(), time.time()
+    if len(guard["by_address"]) > 5000:
+        guard["by_address"] = {k: v for k, v in guard["by_address"].items() if v.get("lock_until", 0) > now}
+    mine = guard["by_address"].setdefault(_admin_address(), {"fails": [], "lock_until": 0.0})
+    mine["fails"] = [t for t in mine["fails"] if now - t < ADMIN_FAIL_WINDOW] + [now]
+    if len(mine["fails"]) >= MAX_ADMIN_FAILS:
+        mine["lock_until"], mine["fails"] = now + ADMIN_LOCK_SECONDS, []
+    guard["all"] = [t for t in guard["all"] if now - t < ADMIN_FAIL_WINDOW] + [now]
+    if len(guard["all"]) >= ADMIN_ALL_FAILS:
+        guard["lock_until"], guard["all"] = now + ADMIN_LOCK_SECONDS, []
+
+
 def clear_admin_failures():
+    _admin_guard()["by_address"].pop(_admin_address(), None)
+
+
+def use_admin_code(code):
+    """True once for a correct authenticator code: the same code, or an older one, is refused afterwards."""
     guard = _admin_guard()
-    guard["fails"] = []
-    guard["lock_until"] = 0.0
+    step = totp_step(ADMIN_TOTP_SECRET, code, time.time())
+    if step is None or step <= guard["used_step"]:
+        return False
+    guard["used_step"] = step
+    return True
+
+
 def verify_admin_password(candidate):
     # Use hmac.compare_digest for constant-time comparison to prevent timing attacks
     try:
@@ -307,6 +325,17 @@ def log_activity(action):
         push_if_due(LOG_FILE)
     except:
         pass
+
+@st.cache_resource(show_spinner=False)
+def _wrapped_share_links():
+    try:
+        return install_wrapped_share()  # here as well, so that shared links have their preview before anybody has opened Wrapped
+    except Exception as e:
+        print("wrapped share:", repr(e)[:200])
+        return False
+
+
+_wrapped_share_links()
 
 try:
     ensure_pulled()
@@ -926,7 +955,7 @@ if is_admin_route:
                     st.session_state.pop("admin_totp_pending", None)
                     st.rerun()
             if submit_totp:
-                if verify_totp(ADMIN_TOTP_SECRET, totp_input, time.time()):
+                if use_admin_code(totp_input):
                     clear_admin_failures()
                     st.session_state.pop("admin_totp_pending", None)
                     st.session_state.admin_authenticated = True
@@ -1160,6 +1189,85 @@ if is_admin_route:
                     _log_admin_event("banner_cleared")
                     st.rerun()
 
+        with st.expander("🎁 Wrapped", expanded=False):
+            wrapped_limits = read_wrapped_settings()
+            wrapped_now = datetime.now(timezone.utc)
+            wrapped_season, wrapped_until = season_of(wrapped_now), counted_until(wrapped_limits, wrapped_now)
+            wrapped_opens, wrapped_closes = moment(wrapped_limits["opens"]), moment(wrapped_limits["closes"])
+            if not wrapped_opens or season_of(wrapped_opens) != wrapped_season:
+                wrapped_opens = (wrapped_now + timedelta(days=1)).replace(hour=17, minute=0, second=0, microsecond=0)
+            if not wrapped_closes or season_of(wrapped_closes) != wrapped_season:
+                wrapped_closes = datetime(wrapped_season + 1, 1, 12, tzinfo=timezone.utc)
+            wrapped_when = lambda at: f"{at:%d %B %Y, %H:%M} UTC ({at + timedelta(hours=3):%d %B, %H:%M} in Türkiye)"
+            wrapped_state = wrapped_state_of(wrapped_limits, wrapped_now)
+            st.markdown({"open": f"**Open now.** Closes by itself on {wrapped_when(wrapped_closes)}.",
+                         "over": "**Closed, the season is over.** Visitors see the goodbye screen.",
+                         "soon": f"**Not open yet.** It opens by itself on {wrapped_when(wrapped_opens)}." if wrapped_limits["mode"] == "auto" else "**Closed.** Visitors see the coming soon screen."}[wrapped_state])
+            wrapped_modes = {"closed": "Closed", "open": "Open", "auto": "Open by itself at a set time"}
+            wrapped_mode = st.radio("Wrapped for visitors", list(wrapped_modes), list(wrapped_modes).index(wrapped_limits["mode"]), format_func=wrapped_modes.get, horizontal=True, key="wrapped_mode",
+                                    help="Closed always wins, also before the closing time. Nothing is requested from VATSIM or statsim.net while it is not open. Press Save to apply.")
+            wo1, wo2, wo3, wo4 = st.columns(4)
+            open_day = wo1.date_input("Opens on", wrapped_opens.date(), key="wrapped_open_day", disabled=wrapped_mode != "auto")
+            open_time = wo2.time_input("at (UTC)", wrapped_opens.time(), key="wrapped_open_time", step=900, disabled=wrapped_mode != "auto")
+            close_day = wo3.date_input("Closes on", wrapped_closes.date(), max_value=datetime(wrapped_season + 1, 1, 31).date(), key="wrapped_close_day", disabled=wrapped_mode == "closed")
+            close_time = wo4.time_input("at (UTC)", wrapped_closes.time(), key="wrapped_close_time", step=900, disabled=wrapped_mode == "closed")
+            st.caption(f"Flights and sessions count up to **{wrapped_when(wrapped_until)}**, the moment it was opened." if wrapped_until else
+                       "The numbers freeze the moment it opens: later flights and sessions do not count.")
+            wrapped_again = bool(wrapped_until) and st.checkbox("Move that moment to now", key="wrapped_refreeze", help="Everything up to the moment you press Save counts then.")
+            wl1, wl2, wl3 = st.columns(3)
+            with wl1:
+                per_hour = st.number_input("CIDs one visitor may open per hour", *WRAPPED_BOUNDS["per_hour"], wrapped_limits["per_hour"], key="wrapped_per_hour",
+                                           help="Every opened CID counts, the same one again as well. Only reloading the page within two minutes is free.")
+            with wl2:
+                per_minute = st.number_input("Visitors together per minute", *WRAPPED_BOUNDS["per_minute_all"], wrapped_limits["per_minute_all"], key="wrapped_per_minute",
+                                             help="Protects the statsim.net API key: one new CID costs up to 36 requests.")
+            with wl3:
+                vatsim_minute = st.number_input("Requests to VATSIM per minute", *WRAPPED_BOUNDS["vatsim_per_minute"], wrapped_limits["vatsim_per_minute"], key="wrapped_vatsim",
+                                                help="A new CID needs two. When they are used up, hours and controller sessions come from statsim.net, where many flights have no landing and the hours are too low.")
+            my_address = describe_address(st.context.ip_address, st.context.headers.get("X-Forwarded-For"))
+            st.caption(f"This server sees your address as **{my_address}**. Open this page once on Wi-Fi and once on mobile data: if the two differ and match your own "
+                       "addresses, it is safe to switch the setting below on." if my_address else
+                       "This server cannot see a public address for you. Leave the setting below off: visitors are then told apart by their open tab.")
+            by_address = st.checkbox("Also count all tabs of one address and browser together", value=wrapped_limits["by_address"], key="wrapped_by_address",
+                                     help="Each open tab has its own allowance. With this on, all tabs of one address and browser together may open ten times that number per hour. An address with many different browsers is not limited this way.")
+            opens_at, closes_at = (datetime.combine(d, t, tzinfo=timezone.utc) for d, t in ((open_day, open_time), (close_day, close_time)))
+            wrapped_wrong = None if wrapped_mode == "closed" else "The closing time has already passed." if closes_at <= wrapped_now else "It has to open before it closes." if wrapped_mode == "auto" and opens_at >= closes_at else None
+            if wrapped_wrong:
+                st.error(wrapped_wrong)
+            if st.button("Save Wrapped settings", disabled=bool(wrapped_wrong)):
+                saved_limits = write_wrapped_settings({"preview": read_wrapped_settings()["preview"], "until": frozen_at(wrapped_limits, wrapped_mode, opens_at, datetime.now(timezone.utc), wrapped_again), "mode": wrapped_mode, "opens": opens_at.isoformat() if wrapped_mode == "auto" else None, "closes": closes_at.isoformat(), "per_hour": per_hour, "per_minute_all": per_minute, "vatsim_per_minute": vatsim_minute, "by_address": by_address and bool(my_address)})
+                push(WRAPPED_SETTINGS_FILE, "wrapped settings")
+                _log_admin_event("wrapped_settings", f"{saved_limits['mode']}, opens {saved_limits['opens'] or '-'}, closes {saved_limits['closes']}, {saved_limits['per_hour']}/h per visitor, {saved_limits['per_minute_all']}/min together, by {'address' if saved_limits['by_address'] else 'tab'}")
+                st.toast("Saved, it applies from the next visit on.")
+                st.rerun()
+
+            st.markdown("**Look at it before it opens**")
+            st.caption("Makes a private link that works for two hours, on your phone as well. Meanwhile cards you share can be seen in chats too. A new link ends the one before.")
+            if st.button("Make a preview link"):
+                preview_token, preview_saved = new_preview(datetime.now(timezone.utc))
+                write_wrapped_settings({**read_wrapped_settings(), "preview": preview_saved})
+                push(WRAPPED_SETTINGS_FILE, "wrapped preview")
+                _log_admin_event("wrapped_preview", "link made")
+                wrapped_host = st.context.headers.get("Host") or ""
+                st.session_state["wrapped_preview_link"] = (f"http://{wrapped_host}" if wrapped_host.startswith(("localhost", "127.0.0.1")) else f"https://{WRAPPED_SITE}") + f"/Wrapped?preview={preview_token}"
+            if st.session_state.get("wrapped_preview_link") and previewing(read_wrapped_settings(), datetime.now(timezone.utc)):
+                st.code(st.session_state["wrapped_preview_link"], language=None, wrap_lines=True)
+
+        with st.expander("📊 Wrapped statistics", expanded=False):
+            wrapped_counts = read_wrapped_counts()
+            if not wrapped_counts["cids"] and not wrapped_counts["days"]:
+                st.caption("Nobody has opened a Wrapped yet.")
+            else:
+                today, week, all_time = (wrapped_totals(wrapped_counts, days) for days in (1, 7, None))
+                ws1, ws2, ws3, ws4 = st.columns(4)
+                ws1.metric("Opened", f"{all_time['open']:,}")
+                ws2.metric("Different CIDs", f"{len(wrapped_counts['cids']):,}")
+                ws3.metric("Watched to the end", f"{all_time['finish']:,}")
+                ws4.metric("Images saved", f"{all_time['poster'] + all_time['card']:,}")
+                st.dataframe(pd.DataFrame([{"": label, "Today": today[e], "Last 7 days": week[e], "All time": all_time[e]} for e, label in WRAPPED_EVENTS.items()]), hide_index=True, width="stretch")
+                st.caption("Per CID, the most opened first. A CID can be opened by anybody, not only by the member. Days are in UTC.")
+                st.dataframe(pd.DataFrame(wrapped_member_rows(wrapped_counts)), hide_index=True, width="stretch")
+
         with st.expander("🚫 Redacted CIDs", expanded=False):
             st.caption("A blocked CID's flights/sessions are hidden from CID Stats (whole page), the Network Stats pilot list, the "
                        "Airport page's departure/arrival tables, and the Leaderboard.")
@@ -1172,6 +1280,10 @@ if is_admin_route:
                 if block_cid.strip().isdigit():
                     add_to_blocklist(CID_BLOCKLIST_FILE, block_cid.strip(), block_reason)
                     push(CID_BLOCKLIST_FILE, "cid blocked")
+                    forget_wrapped(block_cid.strip())  # the months stored for Wrapped go as well
+                    forget_wrapped_cards(block_cid)
+                    if remove_wrapped_counts(block_cid):
+                        push(WRAPPED_COUNTS_FILE, "wrapped counts removed")
                     _log_admin_event("cid_blocked", block_cid.strip())
                     st.rerun()
                 else:
@@ -1253,7 +1365,7 @@ if is_admin_route:
         st.stop()
 
 
-set_browser_title(labels=["Leaderboard", "Selected FIR Focus", "Global Stats & ATC", "Anomaly Radar", "CID Stats", "Network Stats", "Events", "Project Roadmap"])
+set_browser_title(labels=["Leaderboard", "Selected FIR Focus", "Global Stats & ATC", "Anomaly Radar", "CID Stats", "Network Stats", "Events", "Wrapped", "Project Roadmap"])
 
 data = fetch_vatsim_data()
 if data:
@@ -1897,9 +2009,9 @@ if data:
                    "The history covers what this server has seen since it started.")
 
     # Keep the Roadmap LAST: put any new tab before it in both the label list and the unpacking below.
-    tab_leaderboard, tab_fir, tab_global, tab_anomaly, tab_cid, tab_network, tab_events, tab_roadmap = st.tabs([
+    tab_leaderboard, tab_fir, tab_global, tab_anomaly, tab_cid, tab_network, tab_events, tab_wrapped, tab_roadmap = st.tabs([
         "🏆 Leaderboard", "✈️ Selected FIR Focus", "🌐 Global Stats & ATC", "🛸 Anomaly Radar",
-        "📊 CID Stats", "📈 Network Stats", "🗓️ Events", "🚀 Project Roadmap",
+        "📊 CID Stats", "📈 Network Stats", "🗓️ Events", "🎁 Wrapped", "🚀 Project Roadmap",
     ])
     signature_slot = st.container()  # sits below the tabs but is filled right away, so the signature does not wait for every tab body to finish
     signature_slot.markdown("""
@@ -1920,6 +2032,7 @@ if data:
     st.page_link("pages/1_CID_Stats.py", label="CID Stats", icon="📊")
     st.page_link("pages/2_Network_Stats.py", label="Network Stats", icon="📈")
     st.page_link("pages/4_Events.py", label="Events", icon="🗓️")
+    st.page_link("pages/5_Wrapped.py", label="Wrapped", icon="🎁")
 
     def nav_watcher(page_key):
         st.iframe("""
@@ -1950,6 +2063,9 @@ if data:
 
     with tab_events:
         nav_watcher("Events")
+
+    with tab_wrapped:
+        nav_watcher("Wrapped")
 
     with tab_fir:
         st.subheader("✈️ Selected FIR Focus")

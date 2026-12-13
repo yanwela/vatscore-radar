@@ -23,3 +23,14 @@ events_history/
 anomaly_history/
 network_pulse/
 events_traffic/
+
+# 3D airports of the Wrapped take-off, built from OpenStreetMap (synced to the data repo)
+airport_scenes/
+static/wrapped/scenes/
+static/wrapped/traffic/
+
+# Wrapped: months already loaded per member (data repo), and the limits set in the admin panel
+wrapped_years/
+wrapped_settings.json
+wrapped_counts.json
+wrapped_cards/

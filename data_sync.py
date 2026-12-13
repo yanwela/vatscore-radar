@@ -12,8 +12,10 @@ CID_BLOCKLIST_FILE = "cid_blocklist.json"
 PAGE_VIEWS_FILE = "page_views.jsonl"
 ADMIN_AUDIT_FILE = "admin_audit_log.jsonl"
 RADAR_LOG_FILE = "radar_traffic_logs.csv"
-SHARED_PREFIXES = ("layouts/", "events_history/", "events_traffic/")  # public data, identical everywhere: synced even when DATA_SYNC is "off"
-SYNCED_FILES = (SITE_BANNER_FILE, CID_BLOCKLIST_FILE, PAGE_VIEWS_FILE, ADMIN_AUDIT_FILE, RADAR_LOG_FILE)
+SHARED_PREFIXES = ("layouts/", "airport_scenes/", "events_history/", "events_traffic/")  # public data, identical everywhere: synced even when DATA_SYNC is "off"
+WRAPPED_SETTINGS_FILE = "wrapped_settings.json"
+WRAPPED_COUNTS_FILE = "wrapped_counts.json"
+SYNCED_FILES = (SITE_BANNER_FILE, WRAPPED_SETTINGS_FILE, WRAPPED_COUNTS_FILE, CID_BLOCKLIST_FILE, PAGE_VIEWS_FILE, ADMIN_AUDIT_FILE, RADAR_LOG_FILE)
 
 _lock = threading.Lock()
 _state = {"pulled": False, "last_ok": None, "last_error": None, "pushes": 0, "last_pushed": {}, "hashes": {}, "store": None, "remote": None}

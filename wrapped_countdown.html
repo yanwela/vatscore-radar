@@ -1,0 +1,59 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="page" content="vatsim-wrapped-countdown">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anybody:wdth,wght@50..150,100..900&family=Archivo:wght@400..700&display=swap"><style>
+*{box-sizing:border-box}html,body{margin:0;height:100%;background:transparent;color:#fff;overflow:hidden}
+body{--w:min(clamp(31px,7.6vw,74px),30vh);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;font:500 13px Archivo,sans-serif}
+#cap{font:600 15px Archivo,sans-serif;color:#ffffffd9;margin-top:-4px}#board{display:flex;gap:calc(var(--w)*.34)}.g{display:grid;justify-items:center;gap:9px}.g>div{display:flex;gap:calc(var(--w)*.07)}.g>span{color:#ffffffa6}
+/* one flap of a departure board: the old upper half falls over the old lower half and shows the new one */
+.d{position:relative;width:var(--w);height:calc(var(--w)*1.38);perspective:calc(var(--w)*5);font:900 calc(var(--w)*1.12)/calc(var(--w)*1.38) Anybody,sans-serif;font-stretch:75%;text-align:center}
+.d i{position:absolute;left:0;right:0;height:50%;overflow:hidden;background:#242424;font-style:normal;backface-visibility:hidden}
+.d i::before{content:attr(data-v);position:absolute;left:0;right:0;height:200%}
+.d .u{top:0;border-radius:6px 6px 0 0}.d .u::before{top:0}.d .l{bottom:0;border-radius:0 0 6px 6px;background:#1f1f1f}.d .l::before{bottom:0}
+.d::after{content:"";position:absolute;left:0;right:0;top:calc(50% - 1px);height:2px;background:#000}
+.d .o{transform-origin:50% 100%;visibility:hidden}.d .n{transform-origin:50% 0;visibility:hidden}
+.d.go .o{visibility:visible;animation:a .13s ease-in forwards}.d.go .n{visibility:visible;transform:rotateX(90deg);animation:b .15s .13s ease-out forwards}
+@keyframes a{to{transform:rotateX(-90deg)}}@keyframes b{to{transform:none}}
+</style></head><body><div id="board" role="timer"></div><div id="cap"></div>
+<script>
+// the server says how long it still takes: the clock of a visitor may be wrong
+const END = Date.now() + /*LEFT*/, OPENS = /*OPENS*/, CAP = /*CAP*/, SHARE = /*SHARE*/, BASE = new URL('app/static/wrapped/', document.baseURI).href, still = matchMedia('(prefers-reduced-motion:reduce)').matches;
+const board = document.getElementById('board'), cells = [];
+document.getElementById('cap').textContent = CAP[0];
+const units = [['days', 86400], ['hours', 3600], ['minutes', 60], ['seconds', 1]];
+
+
+for (const [name] of units) {
+  const g = document.createElement('div'), row = document.createElement('div'), label = document.createElement('span');
+  g.className = 'g'; label.textContent = name; g.append(row, label); board.append(g); g.setAttribute('aria-hidden', 'true');
+  for (let k = 0; k < 2; k++) {
+    const d = document.createElement('div'); d.className = 'd'; d.innerHTML = '<i class="u"></i><i class="l"></i><i class="u o"></i><i class="l n"></i>'; row.append(d); cells.push(d);
+  }
+}
+function set(d, v, flap) {
+  const [u, l, o, n] = d.children, old = d.dataset.v;
+  if (old === v) return false;
+  d.dataset.v = v; u.dataset.v = n.dataset.v = v; o.dataset.v = old ?? v;
+  clearTimeout(d.t); d.classList.remove('go');
+  if (!flap || still) { l.dataset.v = v; return true; }
+  void d.offsetWidth; d.classList.add('go'); d.t = setTimeout(() => { l.dataset.v = v; d.classList.remove('go'); }, 300);
+  return true;
+}
+let first = true, done = false;
+function tick() {
+  let left = Math.max(0, Math.ceil((END - Date.now()) / 1000)), text = '', words = [], rest = left;
+  for (const [name, size] of units) { const v = Math.min(99, Math.floor(rest / size)); rest -= v * size; text += String(v).padStart(2, '0'); if (name !== 'seconds') words.push(`${v} ${name}`); }
+  const flips = cells.filter((d, k) => set(d, text[k], !first)).length;
+  board.setAttribute('aria-label', `${words.join(', ')} ${CAP[0]}`);
+  if (!first) S.flips(flips, left);
+  first = false;
+  if (!left) { if (!done) { done = true; S.zero(); open(); } return; }
+  setTimeout(tick, Math.max(40, (END - Date.now()) % 1000 || 1000));
+}
+// not everybody at the same moment: the pages load again within a few seconds of each other
+function open() {
+  document.getElementById('cap').textContent = CAP[1];
+  if (!OPENS) return;  // only the end of the year: nothing opens, the board just stops
+  setTimeout(() => { const a = parent.document.createElement('a'); a.href = new URL('Wrapped', document.baseURI).href; a.target = '_self'; parent.document.body.append(a); a.click(); }, 1200 + Math.random() * 7000);
+}
+/*SOUND*/
+tick();
+</script></body></html>

@@ -9,6 +9,9 @@ class SlidingWindowLimiter:
         self._history = {}
         self._lock = threading.Lock()
 
+    def resize(self, max_calls):
+        self._max = max_calls
+
     def allow(self, key, now=None):
         if now is None:
             now = time.monotonic()
