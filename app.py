@@ -1,3 +1,7 @@
+import error_log
+
+error_log.install()  # first, so that an error while loading the rest is seen too
+
 import streamlit as st
 import plotly.express as px
 import plotly.graph_objects as go
@@ -356,7 +360,7 @@ def _wrapped_share_links():
     try:
         return install_wrapped_share()  # here as well, so that shared links have their preview before anybody has opened Wrapped
     except Exception as e:
-        print("wrapped share:", repr(e)[:200])
+        error_log.note("wrapped share", e)
         return False
 
 
@@ -1053,6 +1057,30 @@ if is_admin_route:
                 st.dataframe(pd.DataFrame(audit_rows), hide_index=True, width="stretch")
             else:
                 st.caption("No admin events recorded yet.")
+
+        error_rows = error_log.rows()
+        error_day = sum(1 for r in error_rows if time.time() - r["last"] < 86400)
+        with st.expander(f"🐞 Errors ({error_day} in the last 24 hours)" if error_day else "🐞 Errors", expanded=False):
+            if not error_log.active():
+                st.warning("Errors are not being recorded: the hook into Streamlit did not work with this Streamlit version.")
+            st.caption("Errors on the live site, equal ones in one row, newest first. Crash: the visitor saw an error. Quiet: the site went on without that part.")
+            if error_rows:
+                def _error_time(seconds):
+                    return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%d %H:%MZ")
+
+                st.dataframe(pd.DataFrame([{"Last seen": _error_time(r["last"]), "Kind": "Quiet" if r.get("handled") else "Crash", "Page": r["page"], "Error": f"{r['type']}: {r['message']}",
+                                            "Place": r["place"], "Times": r["count"], "First seen": _error_time(r["first"]), "Version": r.get("version") or "-"} for r in error_rows]),
+                             hide_index=True, width="stretch")
+                picked = st.selectbox("Details", range(len(error_rows)), format_func=lambda i: f"{error_rows[i]['type']} at {error_rows[i]['place']}", key="admin_error_pick")
+                if picked is not None and picked < len(error_rows):
+                    chosen_error = error_rows[picked]
+                    st.code("\n".join([f"{chosen_error['type']}: {chosen_error['message']}", f"page: {chosen_error['page']}", ""] + [str(line) for line in chosen_error["trace"]]), language=None)
+                if st.button("Clear the list", key="admin_errors_clear"):
+                    error_log.clear()
+                    _log_admin_event("errors_cleared")
+                    st.rerun()
+            else:
+                st.success("No errors recorded.")
 
         with st.expander("🩺 Site health & limits", expanded=False):
             st.caption("Every external data source this app depends on, since the server last restarted.")

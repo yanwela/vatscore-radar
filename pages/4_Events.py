@@ -1,3 +1,7 @@
+import error_log
+
+error_log.install()  # first, so that an error while loading the rest is seen too
+
 from datetime import datetime, timezone
 from html import escape
 

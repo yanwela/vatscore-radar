@@ -1,3 +1,7 @@
+import error_log
+
+error_log.install()  # first, so that an error while loading the rest is seen too
+
 import math
 import os
 import re
@@ -155,7 +159,7 @@ def _share_links():
     try:
         return wrapped_share.install()
     except Exception as e:
-        print("wrapped share:", repr(e)[:200])  # Wrapped works without the previews
+        error_log.note("wrapped share", e)  # Wrapped works without the previews
         return False
 
 
@@ -383,7 +387,7 @@ def counted(event, cid, year):
         count(event, cid)
         push_if_due(WRAPPED_COUNTS_FILE)
     except Exception as e:
-        print("wrapped counts:", repr(e)[:200])  # the story matters more than its statistics
+        error_log.note("wrapped counts", e)  # the story matters more than its statistics
 
 
 @st.fragment
@@ -395,7 +399,7 @@ def counting(cid, year):
         try:
             shared(st.session_state["_wr_story"])
         except Exception as e:
-            print("wrapped share:", repr(e)[:200])
+            error_log.note("wrapped share", e)
     if event not in ("open", "plain", "friend"):  # those two are counted by the server itself
         counted(event, cid, year)
 
@@ -496,7 +500,7 @@ if story:
     try:
         traffic_for(story)
     except Exception as e:
-        print("wrapped traffic:", repr(e)[:200])  # the story works without that page
+        error_log.note("wrapped traffic", e)  # the story works without that page
 # a stored year is ready before the aircraft on the button has left the ground
 # on a computer the page changes to full screen after the aircraft has left (see _DIGITS_ONLY): the story comes while it is dark
 take_off = 1.1 if re.search(r"Mobi|Android|iPhone|iPad", st.context.headers.get("User-Agent", "")) else 1.7

@@ -3,6 +3,7 @@ admin_audit_log.jsonl
 page_views.jsonl
 site_banner.json
 cid_blocklist.json
+error_log.json
 __pycache__/
 *.pyc
 .venv/

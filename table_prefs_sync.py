@@ -35,5 +35,5 @@ _JS = """
 
 
 def render_table_prefs_sync(mode, data=""):
-    js = _JS.replace("__MODE__", json.dumps(mode)).replace("__DATA__", json.dumps(data).replace("</", "<\/"))
+    js = _JS.replace("__MODE__", json.dumps(mode)).replace("__DATA__", json.dumps(data).replace("</", "<\\/"))
     st.iframe(f"<style>html,body{{margin:0;padding:0;overflow:hidden;background:transparent}}</style><script>{js}</script>", height=1)

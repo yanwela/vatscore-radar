@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 import requests
 from shapely.ops import unary_union
 
+import error_log
 import wrapped_names
 from atc_area_data import fetch_flights_between
 from atc_area_pick import pick_crossing_flights
@@ -146,7 +147,7 @@ def start(cid, year, work, keep):
                 keep(data)
                 _publish(name, data)
         except Exception as e:
-            print("wrapped traffic:", repr(e)[:200])
+            error_log.note("wrapped traffic", e)
         finally:
             with _lock:
                 _busy.discard(name)
