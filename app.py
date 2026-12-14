@@ -1549,7 +1549,7 @@ if data:
         d = fetch_vatsim_data()
         nc_col1, nc_col2, nc_col3 = st.columns(3)
         with nc_col1: st.metric(label="Total Live Pilots Worldwide", value=len(d.get("pilots", [])) if d else len(pilots))
-        with nc_col2: st.metric(label="Total Active ATCs", value=len(d.get("controllers", [])) if d else len(controllers))
+        with nc_col2: st.metric(label="Total Active ATCs", value=sum(1 for c in ((d.get("controllers") or []) if d else controllers) if 1 <= (c.get("facility") or 0) <= 6))  # the feed lists observers (facility 0) as well
         with nc_col3: st.metric(label="Last Sync", value=f" {datetime.now(timezone.utc).strftime('%H:%M:%S Z')}")
 
     render_network_counts()
