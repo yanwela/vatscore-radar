@@ -63,3 +63,10 @@ Custom domain integration and White Mode were postponed again during Phase 4 and
 - [ ] Hourly Analytics Profiles: Upgrade the admin control room with a chart of peak server connection hours. **CARRIED OVER FROM PHASE 4.**
 - [ ] Global Leaderboard Ranking Badge (#xxxxx): Requires either a statsim.net endpoint exposing total hours across all users, or an in-house CID database accumulated over time, to compute a real network-wide standing. **CARRIED OVER FROM PHASE 4.**
 - [ ] vACC-Focused Analysis & Roster/Shift Panel: A dedicated area for a single vACC — live traffic and open controllers inside its FIRs, activity charts from our own archives, and its event calendar, built first from public data alone; a roster/shift-style panel for members and controlling hours would need that vACC's own cooperation (VATSIM Core member access or their own roster data) and is not yet scoped. Planned for the near future.
+
+## License
+
+Copyright (c) 2026 Alp (yanwela). All rights reserved. The code is public so that it can be read, not so that it can be reused: see [LICENSE](LICENSE).
+Material by others keeps its own license, see [THIRD_PARTY.md](THIRD_PARTY.md).
+
+Unofficial fan project, not affiliated with VATSIM.
