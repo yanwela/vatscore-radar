@@ -203,6 +203,12 @@ class PersonLimiter:
         return self._tabs.wait(visitor_key(direct, forwarded, agent, session, False), cid, per_hour)
 
 
+class CheckinLimiter(PersonLimiter):
+    """Check-ins of one person: the same rules, but an address and browser get only twice the allowance of a tab (a check-in costs more than
+    opening a story, and nobody needs many). An address with many different browsers is still a crowd and is not held back as one."""
+    TIMES = 2
+
+
 class DepartureQueue:
     """Lets `limit` visitors through per window, in the order they came. A waiting page asks for its turn every second; one that stops asking
     (closed, or another page opened) loses its place, so nobody waits behind somebody who has left."""

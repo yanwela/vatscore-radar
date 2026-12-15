@@ -25,7 +25,7 @@ from data_sync import WRAPPED_COUNTS_FILE, push_if_due
 from redaction import is_blocked
 from replay_atc_data import load_fir_index, load_fir_names, load_fir_prefixes
 from ui_theme import CID_BLOCKLIST_FILE, set_browser_title, track_page_view
-from visitor_limit import DepartureQueue, PersonLimiter, counted_until, moment, preview_allowed, read_settings, season_of, state
+from visitor_limit import CheckinLimiter, DepartureQueue, PersonLimiter, counted_until, moment, preview_allowed, read_settings, season_of, state
 from vatsim_data import fetch_atc_sessions_of, fetch_feed, fetch_pilot_year, known_rating, load_airlines, load_airport_key_map, load_airports, turn_line
 from wrapped_atc import controller
 from wrapped_atc_story import build_atc_story, home_field
@@ -372,6 +372,14 @@ PASS_CSS = """<style>
 </style>"""
 
 
+CHECKINS_PER_HOUR = 5  # per open tab; an address and browser together get twice that (visitor_limit.CheckinLimiter)
+
+
+@st.cache_resource
+def _checkin_limiter():
+    return CheckinLimiter()
+
+
 def passenger():
     """The CID that checked in on this device (the page remembers it and puts it in the address), or ""."""
     who = str(st.query_params.get("checkin", "")).strip()
@@ -393,26 +401,39 @@ def board(who):
     counted("board", who, season)
 
 
-def check_in(typed):
+def admit(typed):
+    """"" when this CID may be checked in now (and its months are then fetched), otherwise why not. The same gate for the box and for an address
+    with ?checkin=, which anybody can type: the limits must not be one click away."""
     if not re.fullmatch(r"[0-9]{6,7}", typed):
         return "A CID has 6 or 7 digits, for example 1863530."
     if is_blocked(CID_BLOCKLIST_FILE, typed):
         return "This member has asked for their VATSIM activity not to be shown here."
-    tries = st.session_state.setdefault("_wr_checkins", [])
-    if len(tries) >= 5 and typed not in tries:
-        return "That is enough check-ins from one device for now."
     if not statsim_key():
         return "Check-in is not possible right now."
-    tries.append(typed)
+    if not wrapped_checkin.known(typed):  # a CID that is already checked in costs nothing: only new ones count
+        headers = st.context.headers
+        left = _checkin_limiter().wait(st.context.ip_address, headers.get("X-Forwarded-For"), headers.get("User-Agent", ""),
+                                       st.session_state.setdefault("_limiter_key", os.urandom(8).hex()), typed, CHECKINS_PER_HOUR, True)
+        if left:
+            return f"That is enough check-ins from here for now. You can check in again in {math.ceil(left / 60)} {'minute' if left <= 60 else 'minutes'}."
+        if not wrapped_checkin.room():
+            return "A lot of people are checking in right now. Please try again in a few minutes."
+        counted("checkin", typed, season)
     wrapped_checkin.check_in(typed, season, statsim_key())
-    counted("checkin", typed, season)
+    return ""
+
+
+def check_in(typed):
+    problem = admit(typed)
+    if problem:
+        return problem
     st.query_params["checkin"] = typed
     st.rerun()
 
 
 def boarding_pass(who, opens, live):
-    """The pass of a member who checked in; with `live` its stub can be torn off, which opens the story."""
-    wrapped_checkin.check_in(who, season, statsim_key())  # again after a restart of the server: nothing happens twice
+    """The pass of a member who checked in; with `live` its stub can be torn off, which opens the story. Its months are fetched beforehand only
+    through the gate of check_in_box: after the opening the story fetches them itself."""
     icao = wrapped_checkin.home(who, season)
     if icao:
         place = load_airports().get(icao, {})
@@ -445,13 +466,14 @@ def waiting_for_home():
 
 def check_in_box(opens):
     who = passenger()
-    if who:
+    problem = admit(who) if who else ""  # from the address (this device remembered it): the same limits as typing it
+    if who and not problem:
         boarding_pass(who, opens, False)
         return
     with st.form("wr_checkin"):
         typed = st.text_input("VATSIM CID", placeholder="Your CID", max_chars=7, label_visibility="collapsed")
         pressed = st.form_submit_button("Check in")
-    problem = check_in(typed.strip()) if pressed else ""
+    problem = check_in(typed.strip()) if pressed else problem
     st.markdown(f'<p class="wr-e" role="alert">{escape(problem)}</p>' if problem else '<p class="wr-p wr-when bp-under ci-line">Check in now and your year is ready the moment boarding starts. <a href="CID_Stats" target="_self">See my stats</a> meanwhile.</p>', unsafe_allow_html=True)
     st.iframe(_DIGITS_ONLY.replace("/*FULLSCREEN*/", fullscreen_script()), height=1)
     st.iframe(pass_document("", 0, ""), height=1)

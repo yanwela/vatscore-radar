@@ -322,7 +322,17 @@ async def _browser_error(request):
         mine.append(now)
         if len(_reports["by"]) > 2000:
             _reports["by"].clear()
-    body = (await request.body())[:2000]
+    # never read more than a report can be: a huge body would fill the memory of the server before anything could be cut off
+    try:
+        if int(request.headers.get("content-length") or 0) > 4096:
+            return Response(status_code=413)
+    except ValueError:
+        return Response(status_code=400)
+    body = b""
+    async for part in request.stream():
+        body += part
+        if len(body) > 4096:
+            return Response(status_code=413)
     try:
         data = json.loads(body.decode("utf-8", "replace"))
         where, message = str(data.get("where", ""))[:40], str(data.get("msg", ""))[:300]

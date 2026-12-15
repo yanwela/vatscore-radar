@@ -14,6 +14,7 @@ import traceback
 FILE = "error_log.json"
 BASE = os.path.dirname(os.path.abspath(__file__))
 MAX_GROUPS = 100
+MAX_BROWSER = 25  # rows from visitors' browsers: anybody can send those, so they may never push the server's own errors out of the list
 MAX_MESSAGE = 300
 MAX_FRAMES = 12
 NEW_DELAY, COUNT_DELAY, MIN_GAP = 5, 600, 60  # seconds: a new error is saved soon, a higher count of a known one can wait
@@ -122,6 +123,8 @@ def _keep(row, handled, now):
     with state["lock"]:
         known = state["groups"].get(key)
         new = known is None
+        if new and row["type"] == "Browser" and sum(g.get("type") == "Browser" for g in state["groups"].values()) >= MAX_BROWSER:
+            return
         if new:
             known = state["groups"][key] = {"count": 0, "first": now}
         known.update(row, handled=handled, count=known["count"] + 1, last=now, version=version())
@@ -136,8 +139,8 @@ def note(where, error):
 
 
 def _trim(groups):
-    while len(groups) > MAX_GROUPS:
-        del groups[min(groups, key=lambda k: groups[k]["last"])]
+    while len(groups) > MAX_GROUPS:  # the oldest goes, a row from a browser first
+        del groups[min(groups, key=lambda k: (groups[k].get("type") != "Browser", groups[k]["last"]))]
 
 
 def _valid(row):

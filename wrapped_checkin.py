@@ -10,9 +10,27 @@ import error_log
 import wrapped_data
 
 PAUSE_S = 2  # between two members: statsim.net is shared with everybody else
+MAX_PER_HOUR, MAX_WAITING = 300, 200  # new check-ins of the whole site: whatever anybody tries, statsim.net and the data repo get no more than this
 _jobs = queue.Queue()
 _lock = threading.Lock()
-_state = {"running": False, "waiting": set(), "ready": {}}  # ready: cid -> when its months were fetched
+_state = {"running": False, "waiting": set(), "ready": {}, "taken": []}  # ready: cid -> when its months were fetched; taken: times of new check-ins
+
+
+def known(cid):
+    """Already checked in on this server (or being prepared): doing it again costs nothing."""
+    with _lock:
+        return str(cid) in _state["waiting"] or str(cid) in _state["ready"]
+
+
+def room(now=None):
+    """True, and counted, when the site takes one more new check-in now."""
+    now = time.time() if now is None else now
+    with _lock:
+        _state["taken"] = [t for t in _state["taken"] if now - t < 3600]
+        if len(_state["taken"]) >= MAX_PER_HOUR or len(_state["waiting"]) >= MAX_WAITING:
+            return False
+        _state["taken"].append(now)
+        return True
 
 
 def closed_months(year, now):
