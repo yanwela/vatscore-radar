@@ -84,15 +84,18 @@ iframe[srcdoc*="vatsim-wrapped-story"] { position:fixed; inset:0; width:100vw !i
 [data-testid="stMainBlockContainer"]:has([data-testid="stForm"], .bp):has(.wr-26) { justify-content:safe center; }  /* too tall for the window: it scrolls instead of being cut off at the top */
 [data-testid="stMainBlockContainer"]:has([data-testid="stForm"], .bp):has(.wr-26) .wr-h.soon { font-size:clamp(26px,min(7.4vw,11vh),112px); }
 .wr-when a, .wr-when a:visited { color:#fff !important; }
+.wr-p.ci-line { margin-top:12px !important; }  /* clear of the round button above it */
 @media (max-height:820px) and (min-width:701px) {  /* a laptop: the pass and its button need the room of a smaller board */
-  [data-testid="stMainBlockContainer"]:has(.bp):has(.wr-26) iframe[srcdoc*="vatsim-wrapped-countdown"] { height:168px !important; }
+  [data-testid="stMainBlockContainer"]:has([data-testid="stForm"], .bp):has(.wr-26) iframe[srcdoc*="vatsim-wrapped-countdown"] { height:168px !important; }
+  [data-testid="stMainBlockContainer"]:has([data-testid="stForm"], .bp):has(.wr-26) .wr-h.soon { font-size:10vh; }
+  [data-testid="stMainBlockContainer"]:has([data-testid="stForm"]):has(.wr-26) [data-testid="stTextInput"] input { font-size:38px !important; padding-bottom:6px !important; }
   [data-testid="stMainBlockContainer"]:has(.bp):has(.wr-26) .bp-m { padding:14px 22px 16px; }
   [data-testid="stMainBlockContainer"]:has(.bp):has(.wr-26) .bp-cid { font-size:44px; margin:4px 0 10px; }
-  [data-testid="stMainBlockContainer"]:has(.bp):has(.wr-26) .bp-under { margin-top:1.6vh !important; margin-bottom:1vh !important; }
+  [data-testid="stMainBlockContainer"]:has(.bp):has(.wr-26) .bp-under { margin-top:1.6vh !important; }
   [data-testid="stMainBlockContainer"]:has(.bp):has(.wr-26) .st-key-wr_soon [data-testid="stPageLink"] a { height:44px; padding:0 28px; } }
 @media (max-height:740px) and (min-width:701px) {
-  [data-testid="stMainBlockContainer"]:has(.bp):has(.wr-26) iframe[srcdoc*="vatsim-wrapped-countdown"] { height:146px !important; }
-  [data-testid="stMainBlockContainer"]:has(.bp):has(.wr-26) .wr-h.soon { font-size:9vh; margin-bottom:.15em; } }
+  [data-testid="stMainBlockContainer"]:has([data-testid="stForm"], .bp):has(.wr-26) iframe[srcdoc*="vatsim-wrapped-countdown"] { height:146px !important; }
+  [data-testid="stMainBlockContainer"]:has([data-testid="stForm"], .bp):has(.wr-26) .wr-h.soon { font-size:9vh; margin-bottom:.15em; } }
 iframe[srcdoc*="vatsim-wrapped-countdown"] { position:relative; border:0; color-scheme:normal; background:transparent; }
 [data-testid="stElementContainer"]:has(iframe[srcdoc*="vatsim-wrapped-countdown"]) { height:auto !important; flex:0 0 auto !important; }  /* it keeps the first height otherwise, when the board is made smaller below */
 @media (max-width:700px) { iframe[srcdoc*="vatsim-wrapped-countdown"] { height:160px !important; } }
@@ -359,12 +362,13 @@ PASS_CSS = """<style>
 @keyframes bp-wiggle { 0%,78%,100% { transform:none; } 84% { transform:rotate(2.2deg); } 90% { transform:rotate(-1.4deg); } 95% { transform:rotate(.8deg); } }
 @keyframes bp-tear { 0% { transform:none; } 22% { transform:rotate(7deg) translate(6px,-2px); } 100% { transform:rotate(28deg) translate(60px,70vh); opacity:0; } }
 @media (prefers-reduced-motion:reduce) { .bp.live .bp-s { animation:none; } .bp.torn .bp-s { animation:none; opacity:0; } }
-.bp-under { margin-top:2.4vh !important; margin-bottom:1.6vh !important; }
+.bp-under { margin-top:2.4vh !important; margin-bottom:18px !important; }
 .bp-under button { all:unset; cursor:pointer; color:#fff; text-decoration:underline; text-underline-offset:3px; }
 .bp-under a { color:#fff !important; }
 .st-key-wr_board { display:none !important; }
 @media (max-width:640px) { .bp { flex-direction:column; width:min(340px,90vw); } .bp-m { border-radius:14px 14px 0 0; } .bp-s { width:auto; border-left:0; border-top:2px dashed #0b0b0b; border-radius:0 0 14px 14px; flex-direction:row; gap:14px; padding:10px; transform-origin:0 0; }
-  .bp-m::after, .bp-m::before, .bp-s::before, .bp-s::after { display:none; } .bp-row { grid-template-columns:1fr 1fr; } .bp-row div:last-child { grid-column:1/-1; } .bp-26 { font-size:46px; } .bp-go { margin-top:0; } }
+  .bp-m::after, .bp-m::before, .bp-s::before, .bp-s::after { display:none; } .bp-row { grid-template-columns:1fr 1fr; gap:10px 16px; } .bp-row div:last-child { grid-column:1/-1; } .bp-26 { font-size:46px; } .bp-go { margin-top:0; }
+  .bp-m { padding:16px 20px 16px; } .bp-cid { font-size:40px; margin:4px 0 10px; } .bp-s { padding:6px; } .bp-under { margin-top:1.6vh !important; } }
 </style>"""
 
 
@@ -448,7 +452,7 @@ def check_in_box(opens):
         typed = st.text_input("VATSIM CID", placeholder="Your CID", max_chars=7, label_visibility="collapsed")
         pressed = st.form_submit_button("Check in")
     problem = check_in(typed.strip()) if pressed else ""
-    st.markdown(f'<p class="wr-e" role="alert">{escape(problem)}</p>' if problem else '<p class="wr-p wr-when bp-under">Check in now and your year is ready the moment boarding starts. <a href="CID_Stats" target="_self">See my stats</a> meanwhile.</p>', unsafe_allow_html=True)
+    st.markdown(f'<p class="wr-e" role="alert">{escape(problem)}</p>' if problem else '<p class="wr-p wr-when bp-under ci-line">Check in now and your year is ready the moment boarding starts. <a href="CID_Stats" target="_self">See my stats</a> meanwhile.</p>', unsafe_allow_html=True)
     st.iframe(_DIGITS_ONLY.replace("/*FULLSCREEN*/", fullscreen_script()), height=1)
     st.iframe(pass_document("", 0, ""), height=1)
 
