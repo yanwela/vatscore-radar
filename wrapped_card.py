@@ -255,3 +255,42 @@ def _teaser(opens, season):
     file = io.BytesIO()
     out.resize((W, H), Image.LANCZOS).save(file, "JPEG", quality=92, subsampling=0)
     return file.getvalue()
+
+
+def draw_pass(cid, start, city, opens, season):
+    """The picture of a shared boarding pass: the pass as on the coming soon screen, on black. `start`: the airport code or None."""
+    with _lock:
+        return _pass(cid, start, city, opens, season)
+
+
+def _pass(cid, start, city, opens, season):
+    w, h = W * Z, H * Z
+    out = Image.new("RGB", (w, h), (0, 0, 0))
+    d = ImageDraw.Draw(out)
+    d.text((w / 2, h / 2 + 62 * Z), f"{season % 100:02d}", font=_font("anybody", 760 * Z, 900, 150), fill=(22, 22, 22), anchor="mm")
+    d.text((w / 2, 58 * Z), "VatScore Wrapped", font=_font("archivo", 26 * Z, 600, 100), fill="#fff", anchor="ms")
+    d.text((w / 2, 82 * Z), "by vatscore-radar", font=_font("archivo", 17 * Z, 500, 100), fill=(180, 180, 180), anchor="ms")
+    x0, y0, x1, y1, cut = 150 * Z, 150 * Z, 1050 * Z, 500 * Z, 860 * Z  # the pass, and where its stub begins
+    panel, hole, small = (36, 36, 36), (0, 0, 0), _font("archivo", 15 * Z, 600, 100)
+    d.rounded_rectangle([x0, y0, x1, y1], radius=22 * Z, fill=panel)
+    for y in (y0, y1):
+        d.ellipse([cut - 16 * Z, y - 16 * Z, cut + 16 * Z, y + 16 * Z], fill=hole)
+    for y in range(int(y0 + 26 * Z), int(y1 - 26 * Z), 18 * Z):
+        d.rectangle([cut - Z, y, cut + Z, y + 9 * Z], fill=hole)
+    label = lambda x, y, text: d.text((x, y), text.upper(), font=small, fill=(140, 140, 140), anchor="ls")
+    label(x0 + 42 * Z, y0 + 52 * Z, "Boarding pass")
+    label(cut - 42 * Z - d.textlength("PASSENGER", font=small), y0 + 52 * Z, "Passenger")
+    d.text((x0 + 40 * Z, y0 + 150 * Z), str(cid), font=_font("anybody", 104 * Z, 900, 75), fill="#fff", anchor="ls")
+    big, sub = _font("archivo", 30 * Z, 800, 100), _font("archivo", 21 * Z, 500, 100)
+    cols = [("From", start or "Your year", city if start else ""), ("Boarding", f"{opens:%a} {opens.day} {opens:%b}".upper() if opens else "Now", f"{opens:%H:%M} UTC" if opens else ""), ("Status", "Checked in", "")]
+    for (name, value, under), x in zip(cols, (x0 + 42 * Z, x0 + 242 * Z, x0 + 472 * Z)):
+        label(x, y0 + 222 * Z, name)
+        d.text((x, y0 + 262 * Z), value, font=big, fill="#fff", anchor="ls")
+        if under:
+            d.text((x, y0 + 294 * Z), under, font=sub, fill=(190, 190, 190), anchor="ls")
+    label((cut + x1) / 2 - d.textlength("YEAR", font=small) / 2, y0 + 112 * Z, "Year")
+    d.text(((cut + x1) / 2, y0 + 232 * Z), f"{season % 100:02d}", font=_font("anybody", 120 * Z, 900, 75), fill="#fff", anchor="ms")
+    d.text((w / 2, 570 * Z), "Check in for yours. Boarding opens " + (f"{opens:%A} {opens.day} {opens:%B}, {opens:%H:%M} UTC." if opens else "now."), font=_font("archivo", 26 * Z, 500, 100), fill=(230, 230, 230), anchor="ms")
+    file = io.BytesIO()
+    out.resize((W, H), Image.LANCZOS).save(file, "JPEG", quality=92, subsampling=0)
+    return file.getvalue()

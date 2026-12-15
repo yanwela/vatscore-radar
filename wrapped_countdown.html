@@ -52,6 +52,7 @@ function tick() {
 function open() {
   document.getElementById('cap').textContent = CAP[1];
   if (!OPENS) return;  // only the end of the year: nothing opens, the board just stops
+  if (parent.document.querySelector('.bp')) return;  // checked in: the stub of the boarding pass is torn off instead (wrapped_pass.js)
   setTimeout(() => { const a = parent.document.createElement('a'); a.href = new URL('Wrapped', document.baseURI).href; a.target = '_self'; parent.document.body.append(a); a.click(); }, 1200 + Math.random() * 7000);
 }
 /*SOUND*/

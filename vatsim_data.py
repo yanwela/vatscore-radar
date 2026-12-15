@@ -8,6 +8,7 @@ import streamlit as st
 
 from member_store import MemberStore, classify_status
 from security_utils import SlidingWindowLimiter
+from vatsim_line import TurnLine
 from visitor_limit import read_settings
 
 VATSIM_DATA_URL = "https://data.vatsim.net/v3/vatsim-data.json"
@@ -163,15 +164,21 @@ def fetch_member_rating(cid):
     return _member_error(reason, now, seconds)
 
 
+@st.cache_resource
+def turn_line():
+    """Visitors who wait for VATSIM are served in the order they came (see vatsim_line.py)."""
+    return TurnLine(lambda: _member_api_limiter().allow("member"))
+
+
 def known_rating(cid):
     """The rating from an earlier lookup, without asking VATSIM; None when there was none."""
     return (_member_store().get(str(cid), time.time()) or {}).get("rating")
 
 
-def _connections(cid, kind, since, patience=6):
+def _connections(cid, kind, since, patience=6, ticket=None):
     """[(start, end, record)] of a member's connections since a moment, or None when VATSIM cannot be asked now. `kind`: "history" for flying, "atc"
     for controlling. The newest come first, 1000 at a time, so one request nearly always covers a year. `patience`: seconds to wait for a free
-    place in the shared request budget."""
+    place in the shared request budget. `ticket`: wait in the fair line under this name (its place can be shown), instead of taking whatever is free."""
     cid, store, out, offset = str(cid), _member_store(), [], 0
     if not cid.isdigit():
         return None
@@ -179,10 +186,14 @@ def _connections(cid, kind, since, patience=6):
     give_up = time.time() + patience
     _member_api_limiter().resize(read_settings()["vatsim_per_minute"])  # set in the admin panel
     for _page in range(4):
-        while not _member_api_limiter().allow("member"):
-            if time.time() >= give_up:
+        if ticket is not None:
+            if not turn_line().take(ticket, max(0, give_up - time.time()), stop=lambda: store.is_blocked(time.time())):
                 return None
-            time.sleep(.5)
+        else:
+            while not _member_api_limiter().allow("member"):
+                if time.time() >= give_up:
+                    return None
+                time.sleep(.5)
         if store.is_blocked(time.time()):
             return None
         try:
@@ -208,10 +219,11 @@ def _connections(cid, kind, since, patience=6):
     return None
 
 
-def fetch_pilot_year(cid, since, until):
+def fetch_pilot_year(cid, since, until, patience=6, ticket=None):
     """{"minutes": time online as a pilot between two moments, the way VATSIM counts pilot hours (gate time included), "months": the months with any
-    connection, from the year before on}, or None. A day is added on both sides, because a flight may be filed under another day than its connection."""
-    found = _connections(cid, "history", since.replace(year=since.year - 1))
+    connection, from the year before on, "rating": the controller rating the member had at the newest connection, or None}, or None. A day is added
+    on both sides, because a flight may be filed under another day than its connection."""
+    found = _connections(cid, "history", since.replace(year=since.year - 1), patience, ticket)
     if found is None:
         return None
     flying, day = [(start, end) for start, end, c in found if c.get("type") == 1], timedelta(days=1)
@@ -222,12 +234,14 @@ def fetch_pilot_year(cid, since, until):
             months.add(f"{at:%Y-%m}")
             at += day
         months.add(f"{end + day:%Y-%m}")
-    return {"minutes": round(sum(max(0.0, (min(end, until) - max(start, since)).total_seconds() / 60) for start, end in flying), 1), "months": sorted(months)}
+    rating = found[0][2].get("rating") if found else None
+    return {"minutes": round(sum(max(0.0, (min(end, until) - max(start, since)).total_seconds() / 60) for start, end in flying), 1), "months": sorted(months),
+            "rating": rating if isinstance(rating, int) else None}
 
 
-def fetch_atc_sessions_of(cid, since, until):
+def fetch_atc_sessions_of(cid, since, until, patience=6, ticket=None):
     """Controller sessions in the same form as statsim.net's, with the aircraft tracked, the squawk codes given and the member's rating in each, or
     None. The newest comes first."""
-    found = _connections(cid, "atc", since)
+    found = _connections(cid, "atc", since, patience, ticket)
     return None if found is None else [{"id": c["id"], "callsign": c.get("callsign"), "loggedOn": start.isoformat(), "loggedOff": end.isoformat(), "tracked": c.get("aircrafttracked") or 0, "squawks": c.get("squawksassigned") or 0, "rating": c.get("rating")}
                                        for start, end, c in found if start < until]

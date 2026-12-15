@@ -101,20 +101,32 @@ def describe(error, where=None, secrets=()):
 def record(error, where=None, handled=False, now=None):
     """handled: the visitor did not notice, the site went on without that part."""
     try:
-        now = time.time() if now is None else now
-        row = describe(error, where, _secrets())
-        key = "|".join((row["type"], row["page"], row["place"]))
-        state = _state()
-        with state["lock"]:
-            known = state["groups"].get(key)
-            new = known is None
-            if new:
-                known = state["groups"][key] = {"count": 0, "first": now}
-            known.update(row, handled=handled, count=known["count"] + 1, last=now, version=version())
-            _trim(state["groups"])
-        _save_soon(NEW_DELAY if new else COUNT_DELAY)
+        _keep(describe(error, where, _secrets()), handled, now)
     except Exception:
         pass  # keeping the list must never cause an error of its own
+
+
+def report(page, message, place, handled=True, now=None):
+    """An error that happened in a visitor's browser (see /w/err in wrapped_share.py). Cleaned like the others: no CID, no address, no key."""
+    try:
+        secrets = _secrets()
+        _keep({"type": "Browser", "message": clean(message, secrets) or "?", "page": clean(page, secrets)[:60], "place": clean(place, secrets)[:120], "trace": []}, handled, now)
+    except Exception:
+        pass
+
+
+def _keep(row, handled, now):
+    now = time.time() if now is None else now
+    key = "|".join((row["type"], row["page"], row["place"]))
+    state = _state()
+    with state["lock"]:
+        known = state["groups"].get(key)
+        new = known is None
+        if new:
+            known = state["groups"][key] = {"count": 0, "first": now}
+        known.update(row, handled=handled, count=known["count"] + 1, last=now, version=version())
+        _trim(state["groups"])
+    _save_soon(NEW_DELAY if new else COUNT_DELAY)
 
 
 def note(where, error):

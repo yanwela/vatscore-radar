@@ -9,7 +9,8 @@ from datetime import datetime, timedelta, timezone
 COUNTS_FILE = "wrapped_counts.json"
 # what is counted -> its name in the admin panel
 EVENTS = {"open": "Opened", "finish": "Watched to the end", "poster": "Poster saved", "card": "Title card saved", "link": "Link shared", "friend": "Friend came by that link", "stats": "Went on to CID Stats",
-          "again": "Played again", "plain": "Fell back to plain slides"}
+          "again": "Played again", "plain": "Fell back to plain slides", "checkin": "Checked in before the opening", "pass": "Boarding pass shared",
+          "board": "Boarded by tearing the stub"}
 _lock = threading.Lock()
 
 

@@ -171,9 +171,10 @@ def fetch_year(endpoint, cid, year, api_key, now, months=None):
 VATSIM_FRESH_S = 6 * 3600  # a year that is still going on is asked for again after this long
 
 
-def from_vatsim(name, cid, year, now, ask, until=None):
+def from_vatsim(name, cid, year, now, ask, until=None, stale_ok=True):
     """What VATSIM itself knows about one year ("Online": time as a pilot and the months of it, "Atc": controller sessions), or None. `ask(cid, since, until)` gets it; the
-    answer is kept, because VATSIM allows only a few requests a minute, and an older answer is better than none. `until`: nothing later counts."""
+    answer is kept, because VATSIM allows only a few requests a minute. `until`: nothing later counts. `stale_ok`: when VATSIM does not answer, an
+    older answer is better than none; with False the answer is None then, so that no number is shown that may be out of date."""
     key, book = f"{name}-{year}", _book(cid)
     since, last = datetime(year, 1, 1, tzinfo=timezone.utc), datetime(year + 1, 1, 1, tzinfo=timezone.utc)
     until = min(until or last, last)
@@ -188,7 +189,7 @@ def from_vatsim(name, cid, year, now, ask, until=None):
         return known
     found = ask(cid, since, until)
     if found is None:
-        return known
+        return known if stale_ok else None
     with _lock:
         book[key] = [found, round(now.timestamp()), until.timestamp()]
     try:
@@ -215,17 +216,22 @@ def store(name, cid, year, value):
 
 
 def fetch_controlling(cid, year, api_key, now, rating, ask, until=None):
-    """Controller sessions of the year: from VATSIM (`ask`, see from_vatsim) in one request. When that does not answer, statsim.net is asked; a member
-    who may not control, or whose rating we do not know, is only looked up in the newest months there, and in the others when those have something."""
-    sessions = from_vatsim("Atc", cid, year, now, ask, until) if rating != OBSERVER else None
-    if isinstance(sessions, list):
-        return sessions, 0
+    """(controller sessions of the year, months that failed). The rating decides: a member who may not control (OBSERVER) is only looked up at
+    statsim.net, in the newest month and in the others when that one has something; anybody with a controller rating is asked at VATSIM (`ask`, see
+    from_vatsim), which has every session with the aircraft tracked; with no rating known statsim.net says first whether there are any. When VATSIM
+    does not answer the sessions are None: an older or a partial list would show wrong numbers."""
     windows = month_windows(year, now)
-    if rating is None or rating == OBSERVER:
-        rows, failed = fetch_year("Atcsessions", cid, year, api_key, now, windows[-1 if rating else -2:])
+    if rating == OBSERVER:
+        rows, failed = fetch_year("Atcsessions", cid, year, api_key, now, windows[-1:])
         if not rows and not failed:
             return [], 0
-    return fetch_year("Atcsessions", cid, year, api_key, now, windows)
+        return fetch_year("Atcsessions", cid, year, api_key, now, windows)
+    if rating is None:
+        rows, failed = fetch_year("Atcsessions", cid, year, api_key, now, windows)
+        if not rows and not failed:
+            return [], 0
+    sessions = from_vatsim("Atc", cid, year, now, ask, until, stale_ok=False)
+    return (sessions, 0) if isinstance(sessions, list) else (None, 0)
 
 
 def fetch_before(cid, year, api_key, now, enough, count, flying=None):

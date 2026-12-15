@@ -17,7 +17,7 @@ import streamlit as st
 import data_sync
 from redaction import is_blocked
 from visitor_limit import cards_visible, moment, read_settings, season_of, state
-from wrapped_card import card_data, draw_card, draw_teaser
+from wrapped_card import card_data, draw_card, draw_pass, draw_teaser
 
 STORE, SITE = "wrapped_cards", "vatscore-radar.streamlit.app"
 NAME = "wrapped-share"
@@ -242,6 +242,98 @@ def _soon_image(request):
     return Response(teaser_picture(soon), media_type="image/jpeg", headers={"Cache-Control": "public, max-age=600"}) if soon else Response(status_code=404)
 
 
+_passes = {}
+
+
+def _pass_data(cid):
+    """(airport code or None, city) of a member who checked in on this server, or None. Never asks the data repo for an unknown CID: links can be
+    made up, and each one would cost a request otherwise."""
+    import wrapped_checkin
+    import wrapped_names
+    from vatsim_data import load_airports
+    cid = str(cid)
+    if not _CID.fullmatch(cid) or is_blocked(data_sync.CID_BLOCKLIST_FILE, cid) or not (wrapped_checkin.ready(cid) or os.path.exists(f"wrapped_years/{cid}.json")):
+        return None
+    season = season_of(datetime.now(timezone.utc))
+    icao = wrapped_checkin.home(cid, season)
+    return icao, wrapped_names.city(icao, load_airports().get(icao, {})) if icao else ""
+
+
+def _pass_page(request):
+    from starlette.responses import HTMLResponse
+    cid, soon = request.path_params["cid"], coming()
+    found = _pass_data(cid)
+    if not found:
+        return HTMLResponse(page(None, None, _root(request), None, None, soon=soon), headers={"Cache-Control": "no-cache"})
+    opens, season = soon if soon else (None, season_of(datetime.now(timezone.utc)))
+    title = f"Checked in for VatScore Wrapped {season}"
+    text = f"Boarding opens {when_text(opens)}. Check in for yours." if opens else "Boarding is open. Check in for yours."
+    tag = hashlib.sha256(repr((found, opens)).encode()).hexdigest()[:8]
+    root = _root(request)
+    return HTMLResponse(f'<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>{escape(title)}</title><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">'
+                        f'<meta property="og:type" content="website"><meta property="og:site_name" content="VatScore Wrapped"><meta property="og:title" content="{escape(title)}"><meta property="og:description" content="{escape(text)}">'
+                        f'<meta name="theme-color" content="#ffffff"><meta property="og:image" content="{escape(root)}w/pass/{cid}.jpg?v={tag}"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image">'
+                        f'<style>body{{margin:0;min-height:100vh;display:grid;place-items:center;background:#000;font:600 18px sans-serif}}a{{color:#fff}}</style></head>'
+                        f'<body><a id="on" href="../../Wrapped">Open VatScore Wrapped</a><script>const a = document.getElementById("on"); if (location.pathname.startsWith("/~/+/")) a.href = "/Wrapped"; location.replace(a.href);</script></body></html>',
+                        headers={"Cache-Control": "no-cache"})
+
+
+def _pass_image(request):
+    from starlette.responses import Response
+    cid = request.path_params["cid"]
+    found = _pass_data(cid)
+    if not found:
+        return Response(status_code=404)
+    soon = coming()
+    opens, season = soon if soon else (None, season_of(datetime.now(timezone.utc)))
+    key = (cid, found, opens)
+    with _drawing:
+        if key not in _passes:
+            while len(_passes) >= 60:
+                _passes.pop(next(iter(_passes)))
+            _passes[key] = draw_pass(cid, found[0], found[1], opens, season)
+        made = _passes[key]
+    return Response(made, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=600", "X-Robots-Tag": "noindex"})
+
+
+def _to_wrapped(request):
+    """/wrapped, typed in small letters, is the same page: Streamlit only knows /Wrapped. Relative, so that it also works below /~/+/."""
+    from starlette.responses import RedirectResponse
+    query = request.url.query
+    return RedirectResponse("Wrapped" + (f"?{query}" if query else ""), status_code=301)
+
+
+_reports = {"all": [], "by": {}}
+
+
+async def _browser_error(request):
+    """POST /w/err: an error in a visitor's browser (wrapped_view.error_reporter). Small and rate limited: anybody can send to this address."""
+    from starlette.responses import Response
+    import error_log
+    now = time.time()
+    who = request.client.host if request.client else "?"
+    with _lock:
+        _reports["all"][:] = [t for t in _reports["all"] if now - t < 60]
+        mine = _reports["by"].setdefault(who, [])
+        mine[:] = [t for t in mine if now - t < 60]
+        if len(_reports["all"]) >= 60 or len(mine) >= 10:
+            return Response(status_code=204)
+        _reports["all"].append(now)
+        mine.append(now)
+        if len(_reports["by"]) > 2000:
+            _reports["by"].clear()
+    body = (await request.body())[:2000]
+    try:
+        data = json.loads(body.decode("utf-8", "replace"))
+        where, message = str(data.get("where", ""))[:40], str(data.get("msg", ""))[:300]
+        place = f"{str(data.get('src', ''))[:80] or 'page'}:{int(data.get('line') or 0)}" + (f" in scene {str(data.get('scene'))[:20]}" if data.get("scene") else "")
+        if where.startswith("Wrapped") and message:
+            error_log.report(where + (" (phone)" if data.get("phone") else ""), message, place)
+    except (ValueError, TypeError, AttributeError):
+        pass
+    return Response(status_code=204)
+
+
 def _image(request):
     from starlette.responses import Response
     made = picture(request.path_params["cid"], request.path_params["year"])
@@ -257,7 +349,7 @@ def install():
     for app in [o for o in gc.get_objects() if type(o) is Starlette]:
         routes = app.router.routes
         if any(str(getattr(r, "path", "")).endswith("_stcore/health") for r in routes):
-            mine = [Route("/w/soon.jpg", _soon_image, name=NAME), Route("/w/soon", _soon_page, name=NAME), Route("/w/{year}/{cid}.jpg", _image, name=NAME), Route("/w/{year}/{cid}", _page, name=NAME), Route("/w/{who}", _short_page, name=NAME)]
+            mine = [Route("/wrapped", _to_wrapped, name=NAME), Route("/WRAPPED", _to_wrapped, name=NAME), Route("/w/err", _browser_error, methods=["POST"], name=NAME), Route("/w/pass/{cid}.jpg", _pass_image, name=NAME), Route("/w/pass/{cid}", _pass_page, name=NAME), Route("/w/soon.jpg", _soon_image, name=NAME), Route("/w/soon", _soon_page, name=NAME), Route("/w/{year}/{cid}.jpg", _image, name=NAME), Route("/w/{year}/{cid}", _page, name=NAME), Route("/w/{who}", _short_page, name=NAME)]
             routes[:] = mine + [r for r in routes if getattr(r, "name", "") != NAME]
             found = True
     return found

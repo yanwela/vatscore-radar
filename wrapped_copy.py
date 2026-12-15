@@ -19,10 +19,14 @@ ASK_AIRCRAFT = [(lambda f: f["types"] >= 10, ["You flew {types} types. Only one 
                 (lambda f: True, ["One of these took you up more than the others.", "You had a favourite. Do you know which?"])]
 ASK_HOME = [(lambda f: f["airports"] >= 40, ["{airports} airports, and one that kept pulling you back.", "You have been to {airports} airports. One of them knows you by name."]),
             (lambda f: True, ["One airport saw you more than any other this year.", "There is one place you always end up."])]
-AIRCRAFT = [(lambda f: f["acShare"] >= .6, ["The {acName} was on {acN} of your {n} flights. You two should talk.", "{acN} of {n} flights in the {acName}. That is commitment."]),
+AIRCRAFT = [(lambda f: f["acN"] == 1 and f["n"] == 1, ["Your one flight was in the {acName}.", "One flight, and the {acName} got it."]),
+            (lambda f: f["acN"] == 1, ["The {acName}, for one of your {n} flights."]),
+            (lambda f: f["acShare"] >= .6, ["The {acName} was on {acN} of your {n} flights. You two should talk.", "{acN} of {n} flights in the {acName}. That is commitment."]),
             (lambda f: f["acShare"] >= .3, ["You kept coming back to the {acName}, for {acN} of your {n} flights.", "You flew the {acName} {acN} times, {acPct}% of your year."]),
             (lambda f: True, ["The {acName} won with {acN} flights, but you were looking around.", "{acN} flights in the {acName}, just ahead of everything else you tried."])]
-AIRLINE = [(lambda f: f["alShare"] >= .6, ["{alN} of your {n} flights as {alCode}. They should put you on the payroll.", "You wore the {alCode} callsign {alN} times. The uniform suits you."]),
+AIRLINE = [(lambda f: f["alN"] == 1 and f["n"] == 1, ["Your one flight was as {alCode}. The uniform suits you."]),
+           (lambda f: f["alN"] == 1, ["{alCode} got one of your {n} flights."]),
+           (lambda f: f["alShare"] >= .6, ["{alN} of your {n} flights as {alCode}. They should put you on the payroll.", "You wore the {alCode} callsign {alN} times. The uniform suits you."]),
            (lambda f: f["lines"] >= 8, ["You flew for {lines} airlines, but {alCode} got you {alN} times.", "{lines} airlines on your logbook, and {alCode} leads with {alN} flights."]),
            (lambda f: True, ["You wore the {alCode} callsign {alN} times, more than any other.", "{alN} flights as {alCode}, more than for anyone else."])]
 SKY = [(lambda f: f["sky"] == "night", ["{skyPct}% of your departures. Mostly around {hour}, when the runway lights know you well.", "{skyPct}% of your departures left in the dark, so your map is blue. Most often around {hour}."]),
@@ -34,7 +38,8 @@ LONGEST = [(lambda f: not f["longTime"], ["Your longest flight: {longRoute} on {
            (lambda f: f["longNm"] >= 4000, ["Your longest flight: {longRoute} on {longDate}, {longTime} in the {longAc} as {longCs}.", "{longRoute} on {longDate}. {longTime} in the {longAc}, and you stayed for the landing."]),
            (lambda f: f["longNm"] >= 1200, ["Your longest flight: {longRoute} on {longDate}, {longTime} in the {longAc}.", "{longRoute} on {longDate} was as far as you went, {longTime} in the {longAc}."]),
            (lambda f: True, ["{longRoute} on {longDate}. You like to keep things close.", "Your longest flight: {longRoute} on {longDate}. The long hauls can wait."])]
-HOME = [(lambda f: f["homeShare"] >= .35, ["{homeName} saw {homeN} of your takeoffs and landings. You could park there for free.", "{homeN} takeoffs and landings at {homeName}. The tower knows your voice."]),
+HOME = [(lambda f: f["homeN"] == 1, ["One takeoff or landing at {homeName}, and the tower still remembers you."]),
+        (lambda f: f["homeShare"] >= .35, ["{homeName} saw {homeN} of your takeoffs and landings. You could park there for free.", "{homeN} takeoffs and landings at {homeName}. The tower knows your voice."]),
         (lambda f: True, ["{homeName} saw {homeN} of your takeoffs and landings, more than any other airport.", "You kept finding your way back to {homeName}, {homeN} times."])]
 TITLES = [(lambda f: f["titles"] > f["shown"], ["{titles} titles, here are {shown}", "{shown} of your {titles} titles"]),
           (lambda f: f["titles"] == 1, ["1 title earned"]), (lambda f: True, ["{titles} titles earned", "{titles} windows opened"])]

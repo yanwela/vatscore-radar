@@ -62,6 +62,14 @@ const S = (() => {
     if (ctx && ctx.state !== 'closed') ctx.close().catch(() => {});
     W.removeEventListener('pointerdown', first); W.removeEventListener('keydown', first);
   }
+  // the stub of the boarding pass was torn: the story is coming with its own music, so this one fades away with the light (wrapped_pass.js)
+  W.wrLobbyFade = sec => {
+    if (done) return;
+    if (!ctx || !on) { stop(); return; }
+    on = false;
+    const t = ctx.currentTime; out.gain.cancelScheduledValues(t); out.gain.setValueAtTime(out.gain.value, t); out.gain.linearRampToValueAtTime(0, t + sec);
+    setTimeout(stop, sec * 1000 + 120);
+  };
   const frame = window.frameElement, watch = W.setInterval(() => { if (!frame || !frame.isConnected) { W.clearInterval(watch); stop(); } }, 400);
   addEventListener('pagehide', stop);
   let armed = true;

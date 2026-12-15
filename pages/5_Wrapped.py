@@ -8,6 +8,7 @@ import re
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from datetime import datetime, timezone
 from html import escape
 from itertools import zip_longest
@@ -15,6 +16,7 @@ from itertools import zip_longest
 import streamlit as st
 
 import wrapped_airlines
+import wrapped_checkin
 import wrapped_names
 import wrapped_traffic
 from aircraft_type_index import aircraft_info
@@ -24,7 +26,7 @@ from redaction import is_blocked
 from replay_atc_data import load_fir_index, load_fir_names, load_fir_prefixes
 from ui_theme import CID_BLOCKLIST_FILE, set_browser_title, track_page_view
 from visitor_limit import DepartureQueue, PersonLimiter, counted_until, moment, preview_allowed, read_settings, season_of, state
-from vatsim_data import fetch_atc_sessions_of, fetch_feed, fetch_pilot_year, known_rating, load_airlines, load_airport_key_map, load_airports
+from vatsim_data import fetch_atc_sessions_of, fetch_feed, fetch_pilot_year, known_rating, load_airlines, load_airport_key_map, load_airports, turn_line
 from wrapped_atc import controller
 from wrapped_atc_story import build_atc_story, home_field
 from wrapped_counts import EVENTS, count
@@ -33,8 +35,9 @@ import wrapped_share
 from wrapped_stats import build_wrapped, clean_atc, clean_flights, world_dots
 from wrapped_story import SITE, build_story, home_of, middle_of, story_document, three_of
 from wrapped_tags import ALL_TITLES
-from wrapped_view import countdown_document, fullscreen_script, wrapped_document
+from wrapped_view import countdown_document, fullscreen_script, pass_document, wrapped_document
 
+VATSIM_PATIENCE_S = 600  # the longest anybody waits in VATSIM's line before being asked to come back
 WAITING = ["Your stats are getting wrapped", "Asking statsim.net for your logbook", "Counting your landings, even the hard ones", "Looking for your home airport", "Sorting your flights by sunset", "Building your runway",
            "Waiting for the fuel truck", "Adding up your nautical miles", "Cabin crew, seats for takeoff"]
 
@@ -74,6 +77,22 @@ iframe[srcdoc*="vatsim-wrapped-story"] { position:fixed; inset:0; width:100vw !i
 .wr-h.by { font-size:clamp(30px,min(6vw,8vh),76px); }
 .wr-h.by ~ .wr-t { margin-bottom:3vh; }
 .wr-26 { position:fixed; inset:0; padding-top:.15em; overflow:hidden; display:flex; align-items:center; justify-content:center; pointer-events:none; font:900 min(78vw,125vh)/.8 Anybody,sans-serif; font-stretch:150%; letter-spacing:-.04em; color:#161616; white-space:nowrap; user-select:none; }
+[data-testid="stElementContainer"]:has(iframe[srcdoc*="vatsim-wrapped-pass"]) { position:absolute; width:0; height:0; overflow:hidden; }
+/* with the check-in box or the boarding pass on the screen, the line under it says what the long text said, and there is no room for both */
+[data-testid="stMainBlockContainer"]:has([data-testid="stForm"], .bp):has(.wr-26) .wr-p:not(.wr-when) { display:none; }
+[data-testid="stMainBlockContainer"]:has(.bp):has(.wr-26) .wr-when:not(.bp-under) { display:none; }  /* the pass says when boarding starts */
+[data-testid="stMainBlockContainer"]:has([data-testid="stForm"], .bp):has(.wr-26) { justify-content:safe center; }  /* too tall for the window: it scrolls instead of being cut off at the top */
+[data-testid="stMainBlockContainer"]:has([data-testid="stForm"], .bp):has(.wr-26) .wr-h.soon { font-size:clamp(26px,min(7.4vw,11vh),112px); }
+.wr-when a, .wr-when a:visited { color:#fff !important; }
+@media (max-height:820px) and (min-width:701px) {  /* a laptop: the pass and its button need the room of a smaller board */
+  [data-testid="stMainBlockContainer"]:has(.bp):has(.wr-26) iframe[srcdoc*="vatsim-wrapped-countdown"] { height:168px !important; }
+  [data-testid="stMainBlockContainer"]:has(.bp):has(.wr-26) .bp-m { padding:14px 22px 16px; }
+  [data-testid="stMainBlockContainer"]:has(.bp):has(.wr-26) .bp-cid { font-size:44px; margin:4px 0 10px; }
+  [data-testid="stMainBlockContainer"]:has(.bp):has(.wr-26) .bp-under { margin-top:1.6vh !important; margin-bottom:1vh !important; }
+  [data-testid="stMainBlockContainer"]:has(.bp):has(.wr-26) .st-key-wr_soon [data-testid="stPageLink"] a { height:44px; padding:0 28px; } }
+@media (max-height:740px) and (min-width:701px) {
+  [data-testid="stMainBlockContainer"]:has(.bp):has(.wr-26) iframe[srcdoc*="vatsim-wrapped-countdown"] { height:146px !important; }
+  [data-testid="stMainBlockContainer"]:has(.bp):has(.wr-26) .wr-h.soon { font-size:9vh; margin-bottom:.15em; } }
 iframe[srcdoc*="vatsim-wrapped-countdown"] { position:relative; border:0; color-scheme:normal; background:transparent; }
 [data-testid="stElementContainer"]:has(iframe[srcdoc*="vatsim-wrapped-countdown"]) { height:auto !important; flex:0 0 auto !important; }  /* it keeps the first height otherwise, when the board is made smaller below */
 @media (max-width:700px) { iframe[srcdoc*="vatsim-wrapped-countdown"] { height:160px !important; } }
@@ -251,7 +270,7 @@ const setup = () => {
       if (!/^[0-9]{6,7}$/.test(box.value)) return;
       // the aircraft leaves first, in the normal window; then, on a computer, the page goes dark and comes back in full screen, already waiting
       button.classList.add("go"); setTimeout(() => button.classList.remove("go"), 2500);
-      fs()?.enter(950);
+      if (!/check in/i.test(button.innerText)) fs()?.enter(950);  // a check-in stays on this page
     };
     button.addEventListener("click", go);
     box?.addEventListener("keydown", e => { if (e.key === "Enter" && !e.repeat) go(); });
@@ -319,8 +338,134 @@ def info_dock(music=False):
 <dl>{tune}<dt>Source code</dt><dd><a href="https://github.com/yanwela/vatscore-radar" target="_blank" rel="noopener">GitHub</a></dd></dl></div></details></div>"""
 
 
-def poster_screen(number, title, text, board=None, note=""):
-    """A big number, a few words and the way to the statistics. `board`: (seconds, opens, caption, at zero) for the countdown. Nothing is requested from anywhere."""
+PASS_CSS = """<style>
+.bp { display:flex; width:min(640px,92vw); margin:.6vh auto 0; color:#fff; text-align:left; filter:drop-shadow(0 18px 40px #0009); }
+.bp-m, .bp-s { background:#242424; position:relative; }
+.bp-m { flex:1; border-radius:14px 0 0 14px; padding:20px 26px 22px; }
+.bp-s { width:132px; border-radius:0 14px 14px 0; border:0; border-left:2px dashed #0b0b0b; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px; color:#fff; font:inherit; padding:0; transform-origin:0 100%; }
+.bp-m::after, .bp-s::before, .bp-m::before, .bp-s::after { content:""; position:absolute; width:22px; height:22px; border-radius:50%; background:#000; }
+.bp-m::after { right:-12px; top:-11px; } .bp-m::before { right:-12px; bottom:-11px; } .bp-s::before { left:-12px; top:-11px; } .bp-s::after { left:-12px; bottom:-11px; }
+.bp small { display:block; font:600 11px Archivo,sans-serif; letter-spacing:.12em; text-transform:uppercase; color:#ffffff80; }
+.bp-t { display:flex; justify-content:space-between; gap:12px; }
+.bp-cid { font:900 clamp(40px,5.4vw,58px)/1 Anybody,sans-serif; font-stretch:75%; margin:6px 0 14px; letter-spacing:.02em; }
+.bp-row { display:grid; grid-template-columns:1.2fr 1.5fr 1fr; gap:16px; }
+.bp-row b { display:block; font:800 17px/1.25 Archivo,sans-serif; margin-top:3px; }
+.bp-row b span { display:block; font-weight:500; font-size:13px; color:#ffffffb3; }
+.bp-26 { font:900 76px/1 Anybody,sans-serif; font-stretch:75%; }
+.bp-go { display:none; font:700 12px Archivo,sans-serif; letter-spacing:.08em; text-transform:uppercase; margin-top:6px; }
+.bp.live .bp-s { cursor:grab; animation:bp-wiggle 2.6s ease-in-out infinite; } .bp.live .bp-go { display:block; } .bp.live .bp-y { display:none; }
+.bp.live .bp-s:focus-visible { outline:2px solid #fff; outline-offset:4px; }
+.bp.torn .bp-s { animation:bp-tear .9s cubic-bezier(.5,0,.75,0) forwards; pointer-events:none; }
+@keyframes bp-wiggle { 0%,78%,100% { transform:none; } 84% { transform:rotate(2.2deg); } 90% { transform:rotate(-1.4deg); } 95% { transform:rotate(.8deg); } }
+@keyframes bp-tear { 0% { transform:none; } 22% { transform:rotate(7deg) translate(6px,-2px); } 100% { transform:rotate(28deg) translate(60px,70vh); opacity:0; } }
+@media (prefers-reduced-motion:reduce) { .bp.live .bp-s { animation:none; } .bp.torn .bp-s { animation:none; opacity:0; } }
+.bp-under { margin-top:2.4vh !important; margin-bottom:1.6vh !important; }
+.bp-under button { all:unset; cursor:pointer; color:#fff; text-decoration:underline; text-underline-offset:3px; }
+.bp-under a { color:#fff !important; }
+.st-key-wr_board { display:none !important; }
+@media (max-width:640px) { .bp { flex-direction:column; width:min(340px,90vw); } .bp-m { border-radius:14px 14px 0 0; } .bp-s { width:auto; border-left:0; border-top:2px dashed #0b0b0b; border-radius:0 0 14px 14px; flex-direction:row; gap:14px; padding:10px; transform-origin:0 0; }
+  .bp-m::after, .bp-m::before, .bp-s::before, .bp-s::after { display:none; } .bp-row { grid-template-columns:1fr 1fr; } .bp-row div:last-child { grid-column:1/-1; } .bp-26 { font-size:46px; } .bp-go { margin-top:0; } }
+</style>"""
+
+
+def passenger():
+    """The CID that checked in on this device (the page remembers it and puts it in the address), or ""."""
+    who = str(st.query_params.get("checkin", "")).strip()
+    return who if re.fullmatch(r"[0-9]{6,7}", who) and not is_blocked(CID_BLOCKLIST_FILE, who) else ""
+
+
+def statsim_key():
+    try:
+        return st.secrets.get("STATSIM_API_KEY", "")
+    except Exception:
+        return ""
+
+
+def board(who):
+    """The stub was torn: on to the story, the same way as the button of the entrance."""
+    st.query_params.clear()
+    st.query_params["cid"] = who
+    st.session_state["_wr_pressed"] = time.time()
+    counted("board", who, season)
+
+
+def check_in(typed):
+    if not re.fullmatch(r"[0-9]{6,7}", typed):
+        return "A CID has 6 or 7 digits, for example 1863530."
+    if is_blocked(CID_BLOCKLIST_FILE, typed):
+        return "This member has asked for their VATSIM activity not to be shown here."
+    tries = st.session_state.setdefault("_wr_checkins", [])
+    if len(tries) >= 5 and typed not in tries:
+        return "That is enough check-ins from one device for now."
+    if not statsim_key():
+        return "Check-in is not possible right now."
+    tries.append(typed)
+    wrapped_checkin.check_in(typed, season, statsim_key())
+    counted("checkin", typed, season)
+    st.query_params["checkin"] = typed
+    st.rerun()
+
+
+def boarding_pass(who, opens, live):
+    """The pass of a member who checked in; with `live` its stub can be torn off, which opens the story."""
+    wrapped_checkin.check_in(who, season, statsim_key())  # again after a restart of the server: nothing happens twice
+    icao = wrapped_checkin.home(who, season)
+    if icao:
+        place = load_airports().get(icao, {})
+        start = f'{escape(icao)}<span>{escape(wrapped_names.city(icao, place))}</span>'
+    elif wrapped_checkin.ready(who):
+        start = "Your year<span>no flights yet</span>"
+    else:
+        start = "…<span>Preparing</span>"
+    when = f'{opens:%a} {opens.day} {opens:%b}'.upper() + f'<span>{opens:%H:%M} UTC</span>' if opens else "Now<span>Doors are open</span>"
+    st.markdown(PASS_CSS + f"""<div class="bp{' live' if live else ''}" data-cid="{who}" role="group" aria-label="Boarding pass">
+<div class="bp-m"><div class="bp-t"><small>VatScore Wrapped &nbsp;·&nbsp; Boarding pass</small><small>Passenger</small></div><div class="bp-cid">{who}</div>
+<div class="bp-row"><div><small>From</small><b>{start}</b></div><div><small>Boarding</small><b>{when}</b></div><div><small>Status</small><b>Checked in</b></div></div></div>
+<button class="bp-s" type="button" aria-label="Tear off the stub and board"><small class="bp-y">Year</small><span class="bp-26">{season % 100:02d}</span><span class="bp-go">Tear to board</span></button></div>
+<p class="wr-p wr-when bp-under">{"Tear off the stub to board." if live else "Keep flying, everything until boarding counts."} <button type="button" class="bp-share">Share my pass</button><span class="wr-tip bp-tip" role="status"></span> &nbsp;·&nbsp; <a href="?out=1" target="_self">Not you?</a></p>""", unsafe_allow_html=True)
+    if not live:  # before the opening; afterwards the stub is the one thing to do
+        with st.container(key="wr_soon"):
+            st.page_link("pages/1_CID_Stats.py", label="See my stats")
+    st.button("Board", key="wr_board", on_click=board, args=(who,))
+    st.iframe(pass_document(who, (opens - datetime.now(timezone.utc)).total_seconds() if opens else 0, f"I'm checked in for VatScore Wrapped {season}"), height=1)
+    if not icao and not wrapped_checkin.ready(who):
+        waiting_for_home()
+
+
+@st.fragment(run_every=3)
+def waiting_for_home():
+    """While the months are fetched: the page is drawn again once the airport is known."""
+    if wrapped_checkin.ready(st.query_params.get("checkin", "")):
+        st.rerun(scope="app")
+
+
+def check_in_box(opens):
+    who = passenger()
+    if who:
+        boarding_pass(who, opens, False)
+        return
+    with st.form("wr_checkin"):
+        typed = st.text_input("VATSIM CID", placeholder="Your CID", max_chars=7, label_visibility="collapsed")
+        pressed = st.form_submit_button("Check in")
+    problem = check_in(typed.strip()) if pressed else ""
+    st.markdown(f'<p class="wr-e" role="alert">{escape(problem)}</p>' if problem else '<p class="wr-p wr-when bp-under">Check in now and your year is ready the moment boarding starts. <a href="CID_Stats" target="_self">See my stats</a> meanwhile.</p>', unsafe_allow_html=True)
+    st.iframe(_DIGITS_ONLY.replace("/*FULLSCREEN*/", fullscreen_script()), height=1)
+    st.iframe(pass_document("", 0, ""), height=1)
+
+
+def boarding_now(who):
+    """After the opening, for somebody who checked in: the pass with a stub that can be torn off."""
+    st.page_link("app.py", label="Live Radar", icon=":material/arrow_back:")
+    st.markdown(f"""<div class="wr-26" aria-hidden="true">{season % 100:02d}</div><p class="wr-n">VatScore Wrapped<span>by vatscore-radar</span></p>
+<div class="wr-h soon" role="heading" aria-level="1">Boarding now</div>""", unsafe_allow_html=True)
+    boarding_pass(who, None, True)
+    st.markdown(info_dock(), unsafe_allow_html=True)
+    st.stop()
+
+
+def poster_screen(number, title, text, board=None, note="", opens=None):
+    """A big number, a few words and the way to the statistics. `board`: (seconds, opens, caption, at zero) for the countdown. `opens`: the
+    opening is planned, so there is a check-in. Nothing is requested from anywhere, except for the months of somebody who checks in."""
     st.page_link("app.py", label="Live Radar", icon=":material/arrow_back:")
     st.markdown(f"""<div class="wr-26" aria-hidden="true">{number % 100:02d}</div><p class="wr-n">VatScore Wrapped<span>by vatscore-radar</span></p>
 <div class="wr-h soon" role="heading" aria-level="1">{title}</div>""", unsafe_allow_html=True)
@@ -328,8 +473,11 @@ def poster_screen(number, title, text, board=None, note=""):
     if counting:
         st.iframe(countdown_document(*board), height=230)
     st.markdown(f'<p class="wr-p">{text}</p>' + (f'<p class="wr-p wr-when">{escape(note)}</p>' if note else ""), unsafe_allow_html=True)
-    with st.container(key="wr_soon"):
-        st.page_link("pages/1_CID_Stats.py", label="See my stats")
+    if opens:
+        check_in_box(opens)
+    else:
+        with st.container(key="wr_soon"):
+            st.page_link("pages/1_CID_Stats.py", label="See my stats")
     st.markdown(info_dock(counting), unsafe_allow_html=True)
     st.stop()
 
@@ -343,7 +491,7 @@ def coming_soon():
     share = f"VatScore Wrapped {season}, {planned:%A} {planned.day} {planned:%B}" if planned else f"VatScore Wrapped {season} is coming"
     board = ((planned - now).total_seconds(), True, "until boarding starts", "Boarding", share) if planned else ((year_end - now).total_seconds(), False, f"left in {season}", f"{season} has landed.", share)
     note = f"Planned for {wrapped_share.when_text(planned)}. If we are ready sooner, it may open a little earlier." if planned else ""
-    poster_screen(season, f"Your {season}, wrapped", "We are still boarding. " + ("Keep flying and controlling, there is still time to add to it." if now < year_end else "Your year is being packed.") + " Meanwhile, have a look at your numbers so far.", board, note)
+    poster_screen(season, f"Your {season}, wrapped", "We are still boarding. " + ("Keep flying and controlling, there is still time to add to it." if now < year_end else "Your year is being packed.") + " Meanwhile, have a look at your numbers so far.", board, note, planned)
 
 
 def all_over(ended):
@@ -416,6 +564,8 @@ elif state(doors, now) == "over":
     all_over(season_of(moment(doors["closes"])))
 elif state(doors, now) == "soon":
     coming_soon()
+if not cid and passenger() and not preview:
+    boarding_now(passenger())
 if not cid:
     entrance()
 if not re.fullmatch(r"[0-9]{6,7}", cid):  # the oldest members have six digits
@@ -456,13 +606,43 @@ with stage.container():
 began = time.time()
 until = counted_until(read_settings(), now)  # since Wrapped was opened nothing more is added, so everybody's numbers stay as they are
 last = until or now
-# VATSIM first: it knows in which months there is anything to ask statsim.net for. What does not depend on each other runs side by side.
-rating = known_rating(cid)
+# VATSIM first: the hours are VATSIM's own, never a guess from statsim.net, so somebody who comes at a busy moment waits in a fair line for them (and
+# sees the place in it). The answer also knows in which months there is anything to ask statsim.net for, and the member's rating, which decides
+# whether VATSIM is asked for controller sessions too. What does not depend on each other runs side by side.
+line_ticket = os.urandom(8).hex()
+shown_place = [0]  # the waiting lines are on the screen already: only a real place in the line (2 or more) changes that
+
+
+def wait_for(job):
+    """The result of `job`, with the place in VATSIM's line on the screen while it waits."""
+    while not job.done():
+        place = turn_line().place(line_ticket)
+        place = place if place > 1 else 0
+        if place != shown_place[0]:
+            shown_place[0] = place
+            with stage.container():
+                if place:
+                    queueing(place, place * 60 / max(1, read_settings()["vatsim_per_minute"]))
+                else:
+                    waiting()
+        time.sleep(.5)
+    return job.result()
+
+
 with ThreadPoolExecutor(max_workers=2) as pool:
-    asked_atc = pool.submit(fetch_controlling, cid, year, api_key, now, rating, fetch_atc_sessions_of, until)
-    flying = from_vatsim("Online", cid, year, now, fetch_pilot_year, until)
+    flying = wait_for(pool.submit(from_vatsim, "Online", cid, year, now, partial(fetch_pilot_year, patience=VATSIM_PATIENCE_S, ticket=line_ticket), until, False))
+    if flying is None:
+        st.session_state.pop("_wr_last", None)
+        stage.empty()
+        entrance("VATSIM's logbook is not answering right now, and without it the hours would be wrong. Please try again in a few minutes.")
+    rating = flying.get("rating") if flying.get("rating") is not None else known_rating(cid)
+    asked_atc = pool.submit(fetch_controlling, cid, year, api_key, now, rating, partial(fetch_atc_sessions_of, patience=VATSIM_PATIENCE_S, ticket=line_ticket), until)
     flight_rows, missing = fetch_year("Flights", cid, year, api_key, now, flown_months(year, now, flying))
-    atc_rows, missing_atc = asked_atc.result()
+    atc_rows, missing_atc = wait_for(asked_atc)
+if atc_rows is None:
+    st.session_state.pop("_wr_last", None)
+    stage.empty()
+    entrance("VATSIM did not answer for your controller sessions, and without them the numbers would be wrong. Please try again in a few minutes.")
 rating = next((s["rating"] for s in atc_rows if s.get("rating")), rating)
 airports = load_airports()
 start, end = (datetime(y, 1, 1, tzinfo=timezone.utc) for y in (year, year + 1))
@@ -477,7 +657,7 @@ if not flights and not atc:
     stage.empty()
     entrance(f"statsim.net has no flights or controller sessions for CID {cid} in {year}.")
 
-online = flying["minutes"] if flying and flights else None
+online = flying["minutes"] if flights else None
 # an unfinished year is compared with the same part of the year before, never with the whole of it
 same_day = last.replace(year=year - 1, day=28 if (last.month, last.day) == (2, 29) else last.day) if year == last.year else start
 count_before = lambda rows: clean_flights(rows, airports, datetime(year - 1, 1, 1, tzinfo=timezone.utc), same_day)

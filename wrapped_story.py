@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from html import escape
 
 from flight_replay_view import _js, asset
-from wrapped_view import fullscreen_script, tell_script
+from wrapped_view import error_reporter, fullscreen_script, tell_script
 import wrapped_airlines
 import wrapped_names
 from wrapped_copy import lines_for, next_round
@@ -119,5 +119,5 @@ def build_story(cid, year, flights, atc, airports, scene, now, before=0, airline
 
 def story_document(story):
     """One self-contained page; pictures, sounds and the world map are loaded from static/wrapped."""
-    parts = {"DATA": _js(story), "SEAT": _js(SEAT), "SCENE": asset("wrapped_scene.js"), "FULLSCREEN": fullscreen_script() + tell_script()}
+    parts = {"DATA": _js(story), "SEAT": _js(SEAT), "SCENE": asset("wrapped_scene.js"), "FULLSCREEN": error_reporter("Wrapped story") + fullscreen_script() + tell_script()}
     return re.sub(r"/\*(DATA|SEAT|SCENE|FULLSCREEN)\*/", lambda m: parts[m.group(1)], asset("wrapped_story.html"))
